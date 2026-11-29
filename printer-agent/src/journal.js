@@ -223,6 +223,10 @@ class JobJournal {
   }
 
   save() {
+    if (this.isCorrupted) {
+      throw new Error('Journal is corrupted; refusing to overwrite existing journal evidence.');
+    }
+
     const tempPath = `${this.filePath}.tmp.${Date.now()}_${crypto.randomUUID()}`;
     const payload = JSON.stringify({
       version: CURRENT_JOURNAL_VERSION,
