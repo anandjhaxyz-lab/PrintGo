@@ -370,8 +370,8 @@ describe('PrinterFleetManager', () => {
     jest.useFakeTimers();
     try {
       let monitorSet = [
-        { checkPrinterStatus: jest.fn() },
-        { checkPrinterStatus: jest.fn() }
+        { checkPrinterStatus: jest.fn(), dispose: jest.fn() },
+        { checkPrinterStatus: jest.fn(), dispose: jest.fn() }
       ];
       const oldMonitorA = monitorSet[0];
       const oldMonitorB = monitorSet[1];
@@ -391,6 +391,8 @@ describe('PrinterFleetManager', () => {
       queueNames = ['C'];
       monitorSet = [{ checkPrinterStatus: jest.fn() }];
       await manager.refresh();
+      expect(oldMonitorA.dispose).toHaveBeenCalledTimes(1);
+      expect(oldMonitorB.dispose).toHaveBeenCalledTimes(1);
       await jest.advanceTimersByTimeAsync(18000);
 
       expect(oldMonitorB.checkPrinterStatus).not.toHaveBeenCalled();

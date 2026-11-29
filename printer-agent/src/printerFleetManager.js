@@ -94,6 +94,12 @@ class PrinterFleetManager {
   cancelPendingStatusChecks() {
     for (const timer of this.statusCheckTimers) clearTimeout(timer);
     this.statusCheckTimers.clear();
+
+    for (const monitor of this.monitors.values()) {
+      if (monitor && typeof monitor.dispose === 'function') {
+        monitor.dispose();
+      }
+    }
   }
 
   async refresh() {
