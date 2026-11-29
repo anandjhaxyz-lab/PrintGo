@@ -2,8 +2,14 @@ const {
   readOnlyGuard,
   isAllowedStagingLegacyQrRevoke,
   STAGING_LEGACY_QR_ID,
-  STAGING_LEGACY_QR_REVOKE_PATH
+  STAGING_LEGACY_QR_REVOKE_PATH,
+  STAGING_LEGACY_QR_REVOKE_GIT_BRANCH
 } = require('../src/middlewares/readOnlyGuard');
+
+const {
+  STAGING_SERVICE_ID,
+  STAGING_SERVICE_NAME
+} = require('../src/utils/demoPaymentGuard');
 
 describe('readOnlyGuard - narrowly scoped staging legacy QR revoke exception', () => {
   const originalEnv = { ...process.env };
@@ -35,6 +41,11 @@ describe('readOnlyGuard - narrowly scoped staging legacy QR revoke exception', (
     process.env = { ...originalEnv };
     process.env.ADMIN_READ_ONLY = 'true';
     process.env.APP_ENV = 'staging';
+    process.env.RENDER = 'true';
+    process.env.RENDER_SERVICE_ID = STAGING_SERVICE_ID;
+    process.env.RENDER_SERVICE_NAME = STAGING_SERVICE_NAME;
+    process.env.RENDER_GIT_BRANCH = STAGING_LEGACY_QR_REVOKE_GIT_BRANCH;
+    process.env.STAGING_LEGACY_QR_REVOKE_ENABLED = 'true';
     delete process.env.ALLOW_ADVERTISEMENT_MUTATIONS;
     delete process.env.ALLOW_CASH_PAYMENT_MUTATIONS;
     delete process.env.ALLOW_STAGING_PAYMENT_MODE_CONFIG;
@@ -67,6 +78,35 @@ describe('readOnlyGuard - narrowly scoped staging legacy QR revoke exception', (
     }
   );
 
+  test.each([
+    ['missing Render flag', 'RENDER', undefined],
+    ['wrong Render flag', 'RENDER', 'false'],
+    ['missing service ID', 'RENDER_SERVICE_ID', undefined],
+    ['wrong service ID', 'RENDER_SERVICE_ID', 'srv-production'],
+    ['missing service name', 'RENDER_SERVICE_NAME', undefined],
+    ['wrong service name', 'RENDER_SERVICE_NAME', 'printgo-backend-production'],
+    ['missing branch', 'RENDER_GIT_BRANCH', undefined],
+    ['wrong branch', 'RENDER_GIT_BRANCH', 'main'],
+    ['missing dedicated flag', 'STAGING_LEGACY_QR_REVOKE_ENABLED', undefined],
+    ['disabled dedicated flag', 'STAGING_LEGACY_QR_REVOKE_ENABLED', 'false']
+  ])('fails closed for environment mismatch: %s', (_label, key, value) => {
+    if (value === undefined) {
+      delete process.env[key];
+    } else {
+      process.env[key] = value;
+    }
+
+    const req = makeReq();
+    expect(isAllowedStagingLegacyQrRevoke(req)).toBe(false);
+
+    const res = makeRes();
+    const next = jest.fn();
+
+    readOnlyGuard(req, res, next);
+
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(next).not.toHaveBeenCalled();
+  });
   test('normalizes lowercase post method and trailing slash on exact legacy QR path', () => {
     const req = makeReq({
       method: 'post',

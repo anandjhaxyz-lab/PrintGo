@@ -28,11 +28,17 @@ const STAGING_CANON_DISABLE_PATH = '/api/admin/printer-devices/' + STAGING_CANON
 
 // Exact single-QR staging exception for retiring legacy Front Desk Counter QR.
 const STAGING_LEGACY_QR_ID = '09363ed8-b14c-491a-aff2-c5d6c6d588f7';
+const STAGING_LEGACY_QR_REVOKE_GIT_BRANCH = 'fix/staging-legacy-qr-revoke-guard';
 const STAGING_LEGACY_QR_REVOKE_PATH = `/api/admin/printer-qrs/${STAGING_LEGACY_QR_ID}/revoke`;
 
 const isAllowedStagingLegacyQrRevoke = (req) => {
   if (!req || typeof req !== 'object') return false;
   if (process.env.APP_ENV !== 'staging') return false;
+  if (process.env.RENDER !== 'true') return false;
+  if (process.env.RENDER_SERVICE_ID !== STAGING_SERVICE_ID) return false;
+  if (process.env.RENDER_SERVICE_NAME !== STAGING_SERVICE_NAME) return false;
+  if (process.env.RENDER_GIT_BRANCH !== STAGING_LEGACY_QR_REVOKE_GIT_BRANCH) return false;
+  if (process.env.STAGING_LEGACY_QR_REVOKE_ENABLED !== 'true') return false;
   if ((req.method || '').toUpperCase() !== 'POST') return false;
   if (getCleanPath(req) !== STAGING_LEGACY_QR_REVOKE_PATH) return false;
 
@@ -368,6 +374,7 @@ module.exports = {
   STAGING_AMBIGUITY_RESOLUTION_PATH,
   STAGING_LEGACY_QR_ID,
   STAGING_LEGACY_QR_REVOKE_PATH,
+  STAGING_LEGACY_QR_REVOKE_GIT_BRANCH,
   STAGING_DEVICE_QR_CREATION_GIT_BRANCH,
   STAGING_PRINTER_QR_DEVICES,
   STAGING_CANON_DISABLE_DEVICE_ID,
