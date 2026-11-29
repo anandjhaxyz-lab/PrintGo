@@ -49,6 +49,46 @@ const isAllowedStagingLegacyQrRevoke = (req) => {
   return true;
 };
 
+
+const STAGING_AMBIGUITY_JOB_SHORT_ID = '4db78f8d';
+const STAGING_AMBIGUITY_RESOLUTION_BRANCH = 'fix/staging-legacy-qr-revoke-guard';
+const STAGING_AMBIGUITY_RESOLUTION_PATH =
+  `/api/jobs/${STAGING_AMBIGUITY_JOB_SHORT_ID}/resolve-ambiguity`;
+
+const isAllowedStagingAmbiguityResolution = (req) => {
+  if (!req || typeof req !== 'object') return false;
+  if (process.env.APP_ENV !== 'staging') return false;
+  if (process.env.RENDER !== 'true') return false;
+  if (process.env.RENDER_SERVICE_ID !== STAGING_SERVICE_ID) return false;
+  if (process.env.RENDER_SERVICE_NAME !== STAGING_SERVICE_NAME) return false;
+  if (process.env.RENDER_GIT_BRANCH !== STAGING_AMBIGUITY_RESOLUTION_BRANCH) return false;
+  if (process.env.STAGING_AMBIGUITY_RESOLUTION_ENABLED !== 'true') return false;
+  if ((req.method || '').toUpperCase() !== 'POST') return false;
+  if (getCleanPath(req) !== STAGING_AMBIGUITY_RESOLUTION_PATH) return false;
+  if (req.params?.id !== STAGING_AMBIGUITY_JOB_SHORT_ID) return false;
+
+  const role = req.user?.role;
+  if (role !== 'SUPERADMIN' && role !== 'FRANCHISEE') return false;
+  if (typeof req.user?.id !== 'string' || !req.user.id.trim()) return false;
+
+  const body = req.body;
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
+  const allowedKeys = new Set(['outcome', 'reason', 'evidence']);
+  if (Object.keys(body).some(key => !allowedKeys.has(key))) return false;
+  if (body.outcome !== 'FAILED') return false;
+
+  const auditText = typeof body.reason === 'string'
+    ? body.reason.trim()
+    : typeof body.evidence === 'string'
+      ? body.evidence.trim()
+      : '';
+
+  if (auditText.length < 10 || auditText.length > 500) return false;
+
+  logger?.warn?.('[READ_ONLY_GUARD] Authorized exact staging FAILED ambiguity resolution for approved job 4db78f8d.');
+  return true;
+};
+
 const isAllowedStagingCanonDisable = (req) => {
   if (process.env.APP_ENV !== 'staging') return false;
   if (process.env.RENDER !== 'true') return false;
@@ -298,6 +338,10 @@ const readOnlyGuard = (req, res, next) => {
         return next();
       }
 
+      if (isAllowedStagingAmbiguityResolution(req)) {
+        return next();
+      }
+
       const cleanPath = getCleanPath(req);
       logger?.warn?.(`[READ_ONLY_GUARD] Blocked mutation: ${req.method} ${cleanPath} (ADMIN_READ_ONLY=true)`);
 
@@ -319,6 +363,9 @@ module.exports = {
   isAllowedStagingCanonDisable,
   isAllowedStagingDeviceQrCreation,
   isAllowedStagingLegacyQrRevoke,
+  isAllowedStagingAmbiguityResolution,
+  STAGING_AMBIGUITY_JOB_SHORT_ID,
+  STAGING_AMBIGUITY_RESOLUTION_PATH,
   STAGING_LEGACY_QR_ID,
   STAGING_LEGACY_QR_REVOKE_PATH,
   STAGING_DEVICE_QR_CREATION_GIT_BRANCH,
