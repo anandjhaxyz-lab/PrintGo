@@ -90,14 +90,25 @@ class SpoolerMonitor {
     this.isWin = this.platform === 'win32';
     this.journal = journal;
     this.isCheckingStatus = false;
+    this.disposed = false;
+    this.statusCheckGeneration = 0;
     this.portName = 'Unknown';
     this.connectionType = 'Unknown';
   }
 
+  dispose() {
+    this.disposed = true;
+    this.statusCheckGeneration += 1;
+    this.isCheckingStatus = false;
+  }
+
   checkPrinterStatus(socket) {
+    if (this.disposed) return;
     if (!this.printerName || this.printerName === 'SimulationMode') return;
     if (this.isCheckingStatus) return; // Prevent overlapping executions
     this.isCheckingStatus = true;
+    const generation = ++this.statusCheckGeneration;
+    const isCurrent = () => !this.disposed && this.statusCheckGeneration === generation;
     
     if (this.isWin) {
       this.execFile('powershell.exe', [
@@ -108,6 +119,7 @@ class SpoolerMonitor {
         '-Command',
         buildPrinterStatusCommand(this.printerName)
       ], { timeout: 30000, maxBuffer: 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
+        if (!isCurrent()) return;
         this.isCheckingStatus = false;
         if (error) {
           const diagnostics = buildProcessErrorDiagnostics(error, stderr);
@@ -183,6 +195,7 @@ class SpoolerMonitor {
     } else {
       // Linux CUPS
       this.execFile('lpstat', ['-v', this.printerName], { timeout: 8000 }, (vError, vStdout) => {
+        if (!isCurrent()) return;
         let rawPort = '';
         if (!vError && vStdout) {
           const match = vStdout.match(/device for [^:]+:\s*([^\r\n]+)/i);
@@ -193,6 +206,7 @@ class SpoolerMonitor {
         this.connectionType = connectionType;
 
         this.execFile('lpstat', ['-p', this.printerName], { timeout: 8000 }, (error, stdout) => {
+          if (!isCurrent()) return;
           this.isCheckingStatus = false;
           if (error) {
             this.emitStatus(socket, true, `Query Error: ${error.message}`, connectionType);
@@ -227,6 +241,7 @@ class SpoolerMonitor {
   }
 
   emitStatus(socket, isError, errorMessage, connectionType = this.connectionType || 'Unknown') {
+    if (this.disposed) return;
     const totalMem = os.totalmem();
     const freeMem = os.freemem();
     const memoryUsage = ((totalMem - freeMem) / totalMem * 100).toFixed(2);

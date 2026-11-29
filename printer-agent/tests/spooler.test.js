@@ -423,6 +423,66 @@ describe('SpoolerMonitor', () => {
       expect(mockExecFile).toHaveBeenCalledTimes(2);
     });
 
+    it('does not emit a Windows status result after monitor disposal', () => {
+      let pendingCallback;
+      mockExecFile.mockImplementation((cmd, args, opts, callback) => {
+        pendingCallback = callback;
+      });
+
+      monitor.checkPrinterStatus(mockSocket);
+      expect(typeof pendingCallback).toBe("function");
+
+      monitor.dispose();
+      pendingCallback(null, mockCim());
+
+      expect(mockSocket.emit).not.toHaveBeenCalled();
+      expect(monitor.isCheckingStatus).toBe(false);
+    });
+
+    it('does not start the second Linux query when the first callback is stale', () => {
+      let firstCallback;
+      mockExecFile.mockImplementation((cmd, args, opts, callback) => {
+        firstCallback = callback;
+      });
+      const linuxMonitor = new SpoolerMonitor({
+        execFile: mockExecFile,
+        printerName: 'TestPrinter',
+        platform: 'linux'
+      });
+
+      linuxMonitor.checkPrinterStatus(mockSocket);
+      expect(mockExecFile).toHaveBeenCalledTimes(1);
+
+      linuxMonitor.dispose();
+      firstCallback(null, 'device for TestPrinter: usb://EPSON/L6460');
+
+      expect(mockExecFile).toHaveBeenCalledTimes(1);
+      expect(mockSocket.emit).not.toHaveBeenCalled();
+    });
+
+    it('does not emit a Linux status result when the second callback is stale', () => {
+      const callbacks = [];
+      mockExecFile.mockImplementation((cmd, args, opts, callback) => {
+        callbacks.push(callback);
+      });
+      const linuxMonitor = new SpoolerMonitor({
+        execFile: mockExecFile,
+        printerName: 'TestPrinter',
+        platform: 'linux'
+      });
+
+      linuxMonitor.checkPrinterStatus(mockSocket);
+      expect(callbacks).toHaveLength(1);
+      callbacks[0](null, 'device for TestPrinter: usb://EPSON/L6460');
+      expect(callbacks).toHaveLength(2);
+
+      linuxMonitor.dispose();
+      callbacks[1](null, 'printer TestPrinter is idle.');
+
+      expect(mockSocket.emit).not.toHaveBeenCalled();
+      expect(linuxMonitor.isCheckingStatus).toBe(false);
+    });
+
     it('should detect USB connection for USB019 or USB-prefixed port', () => {
       mockExecFile.mockImplementation((cmd, args, a3, a4) => {
         const callback = typeof a3 === 'function' ? a3 : a4;

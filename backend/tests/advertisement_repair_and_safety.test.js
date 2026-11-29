@@ -321,10 +321,19 @@ describe('Phase 3.8 — Advertisement Module Repair & Safety Suite', () => {
       delete process.env.ALLOW_EPHEMERAL_STORAGE_FOR_TESTS;
       process.env.NODE_ENV = 'production';
 
-      // Ensure mock /var/data does not exist on Windows host
-      expect(() => {
-        getAdsUploadsDir();
-      }).toThrow('PERSISTENT_STORAGE_ERROR');
+      const originalExistsSync = fs.existsSync;
+      const existsSyncSpy = jest.spyOn(fs, 'existsSync').mockImplementation((targetPath, ...args) => {
+        if (targetPath === '/var/data') return false;
+        return originalExistsSync(targetPath, ...args);
+      });
+
+      try {
+        expect(() => {
+          getAdsUploadsDir();
+        }).toThrow('PERSISTENT_STORAGE_ERROR');
+      } finally {
+        existsSyncSpy.mockRestore();
+      }
     });
   });
 
