@@ -653,6 +653,7 @@ const processPhysicalPrintJob = async (jobData) => {
   let targetSpoolerMonitor = spoolerMonitor;
   let dispatchLeaseAuthorization = null;
   let stopDispatchLeaseRenewal = null;
+  let driverHandoffAttempted = false;
 
   try {
     if (deviceBound) {
@@ -830,6 +831,7 @@ const processPhysicalPrintJob = async (jobData) => {
           printerName: targetPrinterName,
           settings: jobData.settings
         });
+        driverHandoffAttempted = true;
         await ptp.print(printFilePath, printOptions);
 
         if (dispatchLeaseAuthorization) {
@@ -907,13 +909,23 @@ const processPhysicalPrintJob = async (jobData) => {
       stopDispatchLeaseRenewal = null;
     }
     console.error(`❌ ERROR processing Job ${jobData.jobId}:`, error.message);
-    const journalEntry = journal.getJob(jobData.jobId);
-    const mayHaveReachedDriver = journalEntry && [
-      'DISPATCH_INTENT',
-      'DISPATCHED_TO_SPOOLER',
-      'SPOOLER_ACCEPTED',
-      'SPOOLING'
-    ].includes(journalEntry.state);
+    let journalEntry = null;
+    let journalReadFailed = false;
+    try {
+      journalEntry = journal.getJob(jobData.jobId);
+    } catch (journalReadError) {
+      journalReadFailed = true;
+      console.error('Journal lookup failed while classifying print outcome:', journalReadError.message);
+    }
+    const mayHaveReachedDriver = driverHandoffAttempted ||
+      journal.isCorrupted === true ||
+      journalReadFailed ||
+      (journalEntry && [
+        'DISPATCH_INTENT',
+        'DISPATCHED_TO_SPOOLER',
+        'SPOOLER_ACCEPTED',
+        'SPOOLING'
+      ].includes(journalEntry.state));
 
     if (mayHaveReachedDriver) {
       socket.emit('print_physical_ambiguous', {

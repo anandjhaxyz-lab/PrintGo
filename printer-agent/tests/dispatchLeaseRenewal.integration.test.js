@@ -234,6 +234,10 @@ describe('Dispatch lease renewal integration safety', () => {
       }
     };
 
+    mockPrint.mockImplementationOnce(async () => {
+      journalEntry = null;
+    });
+
     const processing = agent.processPhysicalPrintJob(job);
 
     const registryRequest = socket.emit.mock.calls.find(
@@ -292,7 +296,7 @@ describe('Dispatch lease renewal integration safety', () => {
     expect(emittedEvents).not.toContain('print_physical_success');
     expect(emittedEvents).not.toContain('print_spooler_error');
 
-    expect(journalEntry.state).toBe('DISPATCH_INTENT');
+    expect(journalEntry).toBeNull();
     expect(mockWriteFile).toHaveBeenCalled();
     expect(mockUnlink).toHaveBeenCalled();
   });
