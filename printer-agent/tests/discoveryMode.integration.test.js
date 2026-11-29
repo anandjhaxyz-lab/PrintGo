@@ -203,4 +203,31 @@ describe('PrintGo Discovery-Only Socket.IO integration', () => {
     await expect(agent.validatePrinter()).resolves.toBeUndefined();
     expect(mockExecFile).not.toHaveBeenCalled();
   });
+
+  test('reports every reconciliation job as AMBIGUOUS when the global journal is corrupted', () => {
+    mockJournal.isCorrupted = true;
+    mockJournal.corruptionReason = 'integration test corruption';
+
+    triggerSocketEvent('reconcile_active_jobs', {
+      requestId: 'reconcile-corruption-001',
+      jobIds: ['job_corrupt_001', 'job_corrupt_002'],
+      jobBindings: {}
+    });
+
+    const emittedCalls = mockSocket.emit.mock.calls;
+    const ambiguousCalls = emittedCalls.filter(([event]) => event === 'print_physical_ambiguous');
+
+    expect(ambiguousCalls).toHaveLength(2);
+    expect(ambiguousCalls.map(([, payload]) => payload.jobId)).toEqual([
+      'job_corrupt_001',
+      'job_corrupt_002'
+    ]);
+    expect(ambiguousCalls.every(([, payload]) =>
+      payload.requestId === 'reconcile-corruption-001' &&
+      payload.reason.includes('integration test corruption')
+    )).toBe(true);
+
+    expect(emittedCalls.map(([event]) => event)).not.toContain('job_reconciliation_report');
+    expect(mockJournal.getJob).not.toHaveBeenCalled();
+  });
 });
