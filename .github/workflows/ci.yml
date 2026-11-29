@@ -17,6 +17,7 @@ on:
       - fix/multi-printer-release-review-blockers
       - fix/ci-trigger-pr19-safety-followup
       - fix/staging-agent-handshake-compat
+      - fix/staging-legacy-qr-revoke-guard
   pull_request:
     branches:
       - main
