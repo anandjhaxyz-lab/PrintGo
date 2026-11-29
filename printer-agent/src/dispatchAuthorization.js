@@ -25,6 +25,9 @@ class PrinterDispatchAuthorizer {
     this.timeoutMs = Number.isInteger(options.timeoutMs) && options.timeoutMs > 0
       ? options.timeoutMs
       : 10000;
+    this.renewalAckTimeoutMs = Number.isInteger(options.renewalAckTimeoutMs) && options.renewalAckTimeoutMs > 0
+      ? options.renewalAckTimeoutMs
+      : 10000;
     this.requestIdFactory = typeof options.requestIdFactory === 'function'
       ? options.requestIdFactory
       : () => crypto.randomUUID();
@@ -34,7 +37,10 @@ class PrinterDispatchAuthorizer {
 
     this.onResult = (payload) => this.handleResult(payload);
     this.onRenewalResult = (payload) => this.handleRenewalResult(payload);
-    this.onDisconnect = () => this.rejectAll('Agent disconnected during dispatch authorization.');
+    this.onDisconnect = () => {
+      this.rejectAll('Agent disconnected during dispatch authorization.');
+      this.invalidateAllRenewals('AGENT_DISCONNECTED');
+    };
     socket.on('printer_device_dispatch_authorization_result', this.onResult);
     socket.on('printer_device_dispatch_lease_renewal_result', this.onRenewalResult);
     socket.on('disconnect', this.onDisconnect);
@@ -135,19 +141,46 @@ class PrinterDispatchAuthorizer {
       lastAckAt: null,
       lastExpiresAt: authorization?.leaseExpiresAt || null,
       renewed: true,
-      lastError: null
+      lastError: null,
+      timer: null,
+      ackTimeoutId: null,
+      invalidated: false
     };
     this.activeRenewals.set(requestId, renewalState);
 
-    const timer = setInterval(() => {
-      if (this.closed || this.socket.connected === false) return;
+    renewalState.timer = setInterval(() => {
+      if (
+        this.closed ||
+        renewalState.invalidated ||
+        this.socket.connected === false
+      ) return;
+
       renewalState.lastSentAt = Date.now();
-      this.socket.emit('printer_device_dispatch_lease_renewal', payload);
+
+      try {
+        this.socket.emit('printer_device_dispatch_lease_renewal', payload);
+        if (!renewalState.ackTimeoutId) {
+          renewalState.ackTimeoutId = setTimeout(() => {
+            renewalState.ackTimeoutId = null;
+            renewalState.renewed = false;
+            renewalState.lastError = 'RENEWAL_ACK_TIMEOUT';
+          }, this.renewalAckTimeoutMs);
+        }
+        if (typeof renewalState.ackTimeoutId.unref === 'function') {
+          renewalState.ackTimeoutId.unref();
+        }
+      } catch (error) {
+        renewalState.renewed = false;
+        renewalState.lastError = 'RENEWAL_SEND_FAILED';
+      }
     }, intervalMs);
-    if (typeof timer.unref === 'function') timer.unref();
+    if (typeof renewalState.timer.unref === 'function') renewalState.timer.unref();
 
     return () => {
-      clearInterval(timer);
+      if (renewalState.timer) clearInterval(renewalState.timer);
+      if (renewalState.ackTimeoutId) clearTimeout(renewalState.ackTimeoutId);
+      renewalState.timer = null;
+      renewalState.ackTimeoutId = null;
       this.activeRenewals.delete(requestId);
     };
   }
@@ -155,7 +188,12 @@ class PrinterDispatchAuthorizer {
   handleRenewalResult(payload) {
     const requestId = typeof payload?.requestId === 'string' ? payload.requestId : '';
     const renewalState = this.activeRenewals.get(requestId);
-    if (!renewalState) return;
+    if (!renewalState || renewalState.invalidated) return;
+
+    if (renewalState.ackTimeoutId) {
+      clearTimeout(renewalState.ackTimeoutId);
+      renewalState.ackTimeoutId = null;
+    }
 
     if (
       payload.jobId !== renewalState.jobId ||
@@ -163,15 +201,13 @@ class PrinterDispatchAuthorizer {
       payload.windowsPrinterName !== renewalState.windowsPrinterName ||
       (renewalState.leaseId && payload.leaseId && payload.leaseId !== renewalState.leaseId)
     ) {
-      renewalState.renewed = false;
-      renewalState.lastError = 'IDENTITY_MISMATCH';
+      this.invalidateRenewal(renewalState, 'IDENTITY_MISMATCH');
       return;
     }
 
     const isExpired = renewalState.lastExpiresAt && Date.now() > new Date(renewalState.lastExpiresAt).getTime();
     if (isExpired) {
-      renewalState.renewed = false;
-      renewalState.lastError = 'LEASE_EXPIRED';
+      this.invalidateRenewal(renewalState, 'LEASE_EXPIRED');
       return;
     }
 
@@ -183,7 +219,31 @@ class PrinterDispatchAuthorizer {
       renewalState.lastError = null;
     } else {
       renewalState.renewed = false;
-      renewalState.lastError = payload.code || 'RENEWAL_DENIED';
+      renewalState.lastError = typeof payload.code === 'string'
+        ? payload.code
+        : 'RENEWAL_DENIED';
+    }
+  }
+
+  invalidateRenewal(renewalState, code) {
+    if (!renewalState) return;
+    renewalState.renewed = false;
+    renewalState.lastError = code;
+    renewalState.invalidated = true;
+
+    if (renewalState.timer) {
+      clearInterval(renewalState.timer);
+      renewalState.timer = null;
+    }
+    if (renewalState.ackTimeoutId) {
+      clearTimeout(renewalState.ackTimeoutId);
+      renewalState.ackTimeoutId = null;
+    }
+  }
+
+  invalidateAllRenewals(code) {
+    for (const renewalState of this.activeRenewals.values()) {
+      this.invalidateRenewal(renewalState, code);
     }
   }
 
@@ -204,6 +264,8 @@ class PrinterDispatchAuthorizer {
       );
     }
 
+    const renewalState = this.activeRenewals.get(requestId);
+    if (renewalState) this.invalidateRenewal(renewalState, 'LEASE_RELEASED');
     this.activeRenewals.delete(requestId);
 
     if (!this.closed && this.socket.connected !== false) {
@@ -259,6 +321,7 @@ class PrinterDispatchAuthorizer {
 
   close() {
     this.closed = true;
+    this.invalidateAllRenewals('AUTHORIZER_CLOSED');
     this.activeRenewals.clear();
     this.rejectAll('Dispatch authorization client closed.');
     if (typeof this.socket.off === 'function') {
