@@ -141,6 +141,7 @@ class PrinterDispatchAuthorizer {
       lastAckAt: null,
       lastExpiresAt: authorization?.leaseExpiresAt || null,
       renewed: true,
+      hadFailure: false,
       lastError: null,
       timer: null,
       ackTimeoutId: null,
@@ -163,6 +164,7 @@ class PrinterDispatchAuthorizer {
           renewalState.ackTimeoutId = setTimeout(() => {
             renewalState.ackTimeoutId = null;
             renewalState.renewed = false;
+            renewalState.hadFailure = true;
             renewalState.lastError = 'RENEWAL_ACK_TIMEOUT';
           }, this.renewalAckTimeoutMs);
         }
@@ -171,6 +173,7 @@ class PrinterDispatchAuthorizer {
         }
       } catch (error) {
         renewalState.renewed = false;
+        renewalState.hadFailure = true;
         renewalState.lastError = 'RENEWAL_SEND_FAILED';
       }
     }, intervalMs);
@@ -219,15 +222,32 @@ class PrinterDispatchAuthorizer {
       renewalState.lastError = null;
     } else {
       renewalState.renewed = false;
+      renewalState.hadFailure = true;
       renewalState.lastError = typeof payload.code === 'string'
         ? payload.code
         : 'RENEWAL_DENIED';
     }
   }
 
+  getLeaseRenewalStatus(authorization) {
+    const requestId = typeof authorization?.requestId === 'string' ? authorization.requestId : '';
+    const state = this.activeRenewals.get(requestId);
+    if (!state) {
+      return { active: false, renewed: false, hadFailure: true, invalidated: true, lastError: 'RENEWAL_STATE_UNAVAILABLE' };
+    }
+    return {
+      active: true,
+      renewed: state.renewed === true,
+      hadFailure: state.hadFailure === true,
+      invalidated: state.invalidated === true,
+      lastError: state.lastError || null
+    };
+  }
+
   invalidateRenewal(renewalState, code) {
     if (!renewalState) return;
     renewalState.renewed = false;
+    renewalState.hadFailure = true;
     renewalState.lastError = code;
     renewalState.invalidated = true;
 

@@ -120,4 +120,53 @@ describe('PrinterDispatchAuthorizer lease safety regressions', () => {
     stopRenewal();
     authorizer.close();
   });
-});
+
+  test('keeps renewal failure sticky even when a later ACK succeeds', () => {
+    jest.useFakeTimers();
+
+    const socket = createSocket();
+    const authorizer = new PrinterDispatchAuthorizer(socket, {
+      renewalAckTimeoutMs: 500
+    });
+
+    const authorization = {
+      requestId: 'req-sticky-failure',
+      leaseExpiresAt: new Date(Date.now() + 60000).toISOString()
+    };
+
+    const input = {
+      jobId: 'JOB_STICKY_FAILURE',
+      printerDeviceId: 'device-epson',
+      windowsPrinterName: 'Epson L6460'
+    };
+
+    const stopRenewal = authorizer.startLeaseRenewal(
+      authorization,
+      input,
+      1000
+    );
+
+    jest.advanceTimersByTime(1000);
+    jest.advanceTimersByTime(501);
+
+    expect(authorizer.getLeaseRenewalStatus(authorization).hadFailure).toBe(true);
+
+    socket.receive('printer_device_dispatch_lease_renewal_result', {
+      requestId: authorization.requestId,
+      jobId: input.jobId,
+      printerDeviceId: input.printerDeviceId,
+      windowsPrinterName: input.windowsPrinterName,
+      renewed: true,
+      expiresAt: new Date(Date.now() + 60000).toISOString()
+    });
+
+    const status = authorizer.getLeaseRenewalStatus(authorization);
+
+    expect(status.active).toBe(true);
+    expect(status.renewed).toBe(true);
+    expect(status.lastError).toBe(null);
+    expect(status.hadFailure).toBe(true);
+
+    stopRenewal();
+    authorizer.close();
+  });});

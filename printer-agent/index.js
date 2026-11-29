@@ -831,6 +831,14 @@ const processPhysicalPrintJob = async (jobData) => {
           settings: jobData.settings
         });
         await ptp.print(printFilePath, printOptions);
+
+        if (dispatchLeaseAuthorization) {
+          const renewalStatus = dispatchAuthorizer.getLeaseRenewalStatus(dispatchLeaseAuthorization);
+          if (!renewalStatus || renewalStatus.active !== true || renewalStatus.hadFailure || renewalStatus.invalidated || renewalStatus.renewed !== true) {
+            const code = renewalStatus?.lastError || 'LEASE_RENEWAL_STATE_UNAVAILABLE';
+            throw new Error(`Dispatch lease renewal became uncertain during driver handoff: ${code}`);
+          }
+        }
         if (stopDispatchLeaseRenewal) {
           stopDispatchLeaseRenewal();
           stopDispatchLeaseRenewal = null;
