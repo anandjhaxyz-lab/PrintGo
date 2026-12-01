@@ -240,6 +240,8 @@ describe('SpoolerMonitor', () => {
 
       expect(mockSocket.emit).toHaveBeenCalledWith('printer_status_update', expect.objectContaining({
         isError: false,
+        isWarning: true,
+        warningMessage: 'Low Toner',
         errorMessage: 'Low Toner'
       }));
     });
@@ -254,6 +256,8 @@ describe('SpoolerMonitor', () => {
 
       expect(mockSocket.emit).toHaveBeenCalledWith('printer_status_update', expect.objectContaining({
         isError: false,
+        isWarning: true,
+        warningMessage: 'Low Paper',
         errorMessage: 'Low Paper'
       }));
     });
@@ -268,6 +272,8 @@ describe('SpoolerMonitor', () => {
 
       expect(mockSocket.emit).toHaveBeenCalledWith('printer_status_update', expect.objectContaining({
         isError: false,
+        isWarning: false,
+        warningMessage: '',
         errorMessage: ''
       }));
     });
