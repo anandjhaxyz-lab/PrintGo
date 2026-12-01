@@ -2,7 +2,7 @@
 
 This is the safety follow-up for [PR #19](https://github.com/anandjhaxyz-lab/PrintGo/pull/19), targeting branch fix/multi-printer-release-blockers.
 
-**Current verified remote PR snapshot (2026-12-01):** PR #20 is open, draft and unmerged. The current remote head is `6420a2f1ae8fc36e7d35f950f1aa243e264a9ae3`; the base head is `811f24f252039698bed521d47b62511a9dd527cc`. The PR has 23 commits and 55 changed files (verified against the current remote base/head). No formal reviews or review threads are recorded. GitHub Actions run #357 completed successfully on this exact head, with all three jobs passing. The PR remains a draft.
+**Current verified remote PR snapshot (2026-12-01):** PR #20 is open, draft and unmerged. The current remote head is `deb6267a84ca7a26bae79dc9c57e834e28c64621`; the base head is `811f24f252039698bed521d47b62511a9dd527cc`. The PR has 25 commits and 56 changed files (verified against the current remote base/head). No formal reviews or review threads are recorded. GitHub Actions run #359 completed successfully on this exact head, with all three jobs passing. The PR remains a draft.
 
 ## Summary
 
@@ -81,10 +81,10 @@ The Legacy QR migration names above (items 4 and 5) are already present in Rende
 
 ## Verification
 
-- GitHub Actions run #46691323360 (#357) for head `6420a2f1ae8fc36e7d35f950f1aa243e264a9ae3`: **passed**, with all three jobs successful on the current commit.
+- GitHub Actions run #46696392196 (#359) for head `deb6267a84ca7a26bae79dc9c57e834e28c64621`: **passed**, with all three jobs successful on the current commit.
   - Printer Agent Fleet & Journal Tests: PASS
   - Frontend Tests (38) and Production Build: PASS
-  - Backend Tests & PostgreSQL Integration: PASS, including the migration-chain fixture, UP-02 PostgreSQL transaction-wide concurrency, refund concurrency, QR integration, and queue failure/recovery suites
+  - Backend Tests & PostgreSQL Integration: PASS, including migration-chain verification, UP-02 PostgreSQL transaction-wide concurrency, refund concurrency, QR integration, and queue failure/recovery suites
 - Corrected PostgreSQL recovery fixtures align with the atomic WAITING -> PRINTING attempt reservation behavior.
 - Cashfree gateway behavior was tested with mocks; no live gateway request is claimed here.
 - CI and software tests do not certify physical printer hardware behavior.
