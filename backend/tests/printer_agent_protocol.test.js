@@ -327,7 +327,13 @@ describe('Printer Agent protocol — per-device telemetry isolation', () => {
         isError: true,
         errorMessage: 'Out of Paper',
         connectionType: 'USB',
-        telemetry: { portName: 'USB001' }
+        telemetry: {
+          portName: 'USB001',
+          memoryUsage: '38.25%',
+          uptime: '54321s',
+          platform: 'win32',
+          arch: 'x64'
+        }
       }
     });
 
@@ -349,7 +355,26 @@ describe('Printer Agent protocol — per-device telemetry isolation', () => {
       machineId: 'machine-a',
       printerDeviceId: 'device-a',
       healthStatus: 'PAPER_OUT',
-      telemetry: { connectionType: 'USB', portName: 'USB001' }
+      telemetry: {
+        connectionType: 'USB',
+        portName: 'USB001',
+        memoryUsage: '38.25%',
+        uptime: '54321s',
+        platform: 'win32',
+        arch: 'x64'
+      }
+    }));
+    expect(adminRoom.emit).toHaveBeenCalledWith('printer_status_update', expect.objectContaining({
+      printerName: 'Epson L6460',
+      telemetry: {
+        connectionType: 'USB',
+        portName: 'USB001',
+        memoryUsage: '38.25%',
+        uptime: '54321s',
+        platform: 'win32',
+        arch: 'x64'
+      },
+      lastTelemetryAt: expect.any(String)
     }));
   });
 

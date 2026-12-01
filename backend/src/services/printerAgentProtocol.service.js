@@ -503,8 +503,24 @@ async function handlePrinterDeviceTelemetry({ socket, io, prisma, logger, status
     if (companyId) {
       io.to(`company_${companyId}`).emit('printer_device_status_update', updatePayload);
       io.to('superadmins').emit('printer_device_status_update', updatePayload);
+
+      // Backward-compatible machine-level telemetry for Admin's existing
+      // Live Kiosk Telemetry panel. Keep this payload free of printer health
+      // fields so a single child device cannot overwrite parent fleet status.
+      const kioskTelemetryPayload = {
+        printerName,
+        telemetry,
+        lastTelemetryAt: updatePayload.lastTelemetryAt
+      };
+      io.to(`company_${companyId}`).emit('printer_status_update', kioskTelemetryPayload);
+      io.to('superadmins').emit('printer_status_update', kioskTelemetryPayload);
     } else {
       io.to('admins').emit('printer_device_status_update', updatePayload);
+      io.to('admins').emit('printer_status_update', {
+        printerName,
+        telemetry,
+        lastTelemetryAt: updatePayload.lastTelemetryAt
+      });
     }
 
     return { accepted: true, printerDeviceId: device.id, healthStatus };
