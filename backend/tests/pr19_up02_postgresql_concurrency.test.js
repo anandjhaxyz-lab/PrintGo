@@ -745,19 +745,8 @@ describe('UP-02: PostgreSQL Transaction-Wide Sibling Concurrency & Attempt Ceili
       expect(paymentRecord.status).toBe('SUCCESS');
       expect(paymentRecord.authorizedPrintAttempts).toBeLessThan(maxAttempts);
 
-      // Atomically reserve attempt on Payment row inside transaction before commit
-      const payRes = await tx.payment.updateMany({
-        where: {
-          id: paymentId,
-          status: 'SUCCESS',
-          authorizedPrintAttempts: { lt: maxAttempts },
-          legacyAttemptsUnknown: false
-        },
-        data: {
-          authorizedPrintAttempts: { increment: 1 }
-        }
-      });
-      expect(payRes.count).toBe(1);
+      // Payment attempt is NOT consumed during authorization.
+      // It is reserved later, atomically with WAITING -> PRINTING during dispatch/recovery.
 
       // Claim PrintJob from FAILED to WAITING and reserve for retry
       const jobClaim = await tx.printJob.updateMany({
@@ -798,7 +787,7 @@ describe('UP-02: PostgreSQL Transaction-Wide Sibling Concurrency & Attempt Ceili
 
     // 2. Confirms database commit in PostgreSQL
     const committedPayment = await prisma.payment.findUnique({ where: { id: paymentId } });
-    expect(committedPayment.authorizedPrintAttempts).toBe(2);
+    expect(committedPayment.authorizedPrintAttempts).toBe(1); // Reserved only when recovery claims PRINTING
 
     const committedJob = await prisma.printJob.findUnique({ where: { shortId } });
     expect(committedJob.status).toBe('WAITING');
@@ -923,12 +912,9 @@ describe('UP-02: PostgreSQL Transaction-Wide Sibling Concurrency & Attempt Ceili
       }
     });
 
-    // 2. Atomically reserve the retry: FAILED → WAITING + reservedForRetry + increment authorizedPrintAttempts
+    // 2. Authorize the retry: FAILED → WAITING + reservedForRetry.
+    // Payment attempt reservation happens later in the same transaction as WAITING → PRINTING.
     await prisma.$transaction(async (tx) => {
-      await tx.payment.updateMany({
-        where: { id: paymentId, status: 'SUCCESS', authorizedPrintAttempts: { lt: 3 }, legacyAttemptsUnknown: false },
-        data: { authorizedPrintAttempts: { increment: 1 } }
-      });
       await tx.printJob.updateMany({
         where: { shortId, status: 'FAILED', printAttempts: { lt: 3 }, legacyAttemptsUnknown: false },
         data: { status: 'WAITING', reservedForRetry: true }
