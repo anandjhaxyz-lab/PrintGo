@@ -112,12 +112,12 @@ describe('P1 Job Status & Physical Verification Security Remediation', () => {
     // Missing reason
     await expect(
       jobsService.updateJobStatus('job101', 'FAILED', superadmin, {})
-    ).rejects.toThrow('An operator reason of at least 10 non-whitespace characters is required');
+    ).rejects.toThrow(/at least 10 non-whitespace characters/i);
 
     // Short reason (<10 chars)
     await expect(
       jobsService.updateJobStatus('job101', 'FAILED', superadmin, { reason: 'failed' })
-    ).rejects.toThrow('An operator reason of at least 10 non-whitespace characters is required');
+    ).rejects.toThrow(/at least 10 non-whitespace characters/i);
   });
 
   // -------------------------------------------------------------------------
@@ -315,12 +315,17 @@ describe('P1 Job Status & Physical Verification Security Remediation', () => {
     // Whitespace only
     await expect(
       jobsService.updateJobStatus('job101', 'FAILED', superadmin, { reason: '          ' })
-    ).rejects.toThrow('An operator reason of at least 10 non-whitespace characters is required');
+    ).rejects.toThrow(/at least 10 non-whitespace characters/i);
 
     // 9 characters
     await expect(
       jobsService.updateJobStatus('job101', 'FAILED', superadmin, { reason: '123456789' })
-    ).rejects.toThrow('An operator reason of at least 10 non-whitespace characters is required');
+    ).rejects.toThrow(/at least 10 non-whitespace characters/i);
+
+    // 10 total characters but only 2 non-whitespace characters must also fail.
+    await expect(
+      jobsService.updateJobStatus('job101', 'FAILED', superadmin, { reason: 'a        b' })
+    ).rejects.toThrow(/at least 10 non-whitespace characters/i);
 
     // Exactly 10 non-whitespace characters is accepted
     const mockTx = {
