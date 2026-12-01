@@ -25,12 +25,10 @@ jest.mock('../src/utils/stateMachine', () => ({
 jest.mock('../src/modules/payments/payments.service', () => ({
   refundPayment: jest.fn().mockResolvedValue({ status: 'REFUNDED' })
 }));
-jest.mock('../src/services/refund.service', () => ({ createRefund: jest.fn().mockResolvedValue({ status: 'PROCESSING' }) }));
 
 const prisma = require('../src/utils/prisma');
 const queueService = require('../src/services/queueService');
 const paymentsService = require('../src/modules/payments/payments.service');
-const refundService = require('../src/services/refund.service');
 
 const makeDeviceJob = (overrides = {}) => ({
   id: 'db-job-1',

@@ -426,7 +426,8 @@ describe('PR #19 Safety Followup: Cashfree Refund Uncertain-Outcome & Idempotenc
       paymentId,
       status: 'PROCESSING',
       amount: 100.0,
-      gatewayRefundId: 'ref_inflight_999'
+      gatewayRefundId: 'ref_inflight_999',
+      payment: basePayment
     };
 
     prisma.refund.findUnique.mockResolvedValue(inFlightRefund);

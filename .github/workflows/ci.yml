@@ -78,6 +78,17 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/printgo_disposable_target?schema=public
 
+      - name: Create and migrate dedicated refund integration database
+        run: |
+          if ! psql "$PG_MAINTENANCE_DATABASE_URL" -tAc "SELECT 1 FROM pg_database WHERE datname = 'printgo_refund_integration_target'" | grep -q 1; then
+            psql "$PG_MAINTENANCE_DATABASE_URL" -v ON_ERROR_STOP=1 -c "CREATE DATABASE printgo_refund_integration_target"
+          fi
+          npx prisma migrate deploy
+        env:
+          PGPASSWORD: postgres
+          PG_MAINTENANCE_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/printgo_refund_integration_target?schema=public
+
       - name: Verify Phase 1 Multi-Printer Legacy Backfill
         run: psql "$MIGRATION_TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f tests/sql/multi_printer_phase1_backfill.test.sql
         env:
@@ -159,12 +170,19 @@ jobs:
           NODE_ENV: test
           JWT_SECRET: test_jwt_secret_ci_2026
 
-      - name: Run Multi-Printer Release-Blocker Regression Suites (6 Suites)
-        run: npx jest tests/job_status_physical_verification.test.js tests/printer_device_dispatch_concurrency.integration.test.js tests/refund_concurrent_retry.integration.test.js tests/refund_idempotency_retry.test.js tests/socket_tenant_isolation.test.js tests/sql_migration_guard.test.js --runInBand --forceExit
+      - name: Run Multi-Printer Release-Blocker Regression Suites (5 Suites)
+        run: npx jest tests/job_status_physical_verification.test.js tests/printer_device_dispatch_concurrency.integration.test.js tests/refund_idempotency_retry.test.js tests/socket_tenant_isolation.test.js tests/sql_migration_guard.test.js --runInBand --forceExit
         env:
           NODE_ENV: test
           JWT_SECRET: test_jwt_secret_ci_2026
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/printgo_disposable_target?schema=public
+
+      - name: Run Concurrent Refund Retry Integration Suite (Dedicated PostgreSQL)
+        run: npx jest tests/refund_concurrent_retry.integration.test.js --runInBand --forceExit
+        env:
+          NODE_ENV: test
+          JWT_SECRET: test_jwt_secret_ci_2026
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/printgo_refund_integration_target?schema=public
 
       - name: Run PR #20 Cashfree Gateway & Reconciliation Safety Suites
         run: npx jest tests/cashfree_adapter_error_classification.test.js tests/reconciliation_completion_correlation.test.js tests/pr19_cashfree_uncertain_outcome.test.js tests/pr19_safety_followup_ambiguous_printing.test.js tests/pr19_timer_reconciliation_correlation.test.js tests/pr19_up02_max_attempts.test.js --runInBand --forceExit

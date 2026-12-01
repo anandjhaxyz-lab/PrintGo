@@ -12,13 +12,13 @@ function assertDisposableDatabaseUrl() {
   const isLocalTestDatabase = parsed.hostname === '127.0.0.1'
     && parsed.port === '5432'
     && databaseName === 'printgo_wp15_test';
-  const isGitHubActionsDisposableDatabase = process.env.GITHUB_ACTIONS === 'true'
+  const isGitHubActionsRefundIntegrationDatabase = process.env.GITHUB_ACTIONS === 'true'
     && isLoopback
     && parsed.port === '5432'
-    && databaseName === 'printgo_disposable_target';
+    && databaseName === 'printgo_refund_integration_target';
 
-  if (!isLocalTestDatabase && !isGitHubActionsDisposableDatabase) {
-    throw new Error('Safety stop: integration tests may run only against local printgo_wp15_test or the GitHub Actions disposable printgo_disposable_target database on port 5432.');
+  if (!isLocalTestDatabase && !isGitHubActionsRefundIntegrationDatabase) {
+    throw new Error('Safety stop: integration tests may run only against local printgo_wp15_test or the dedicated GitHub Actions printgo_refund_integration_target database on port 5432.');
   }
 }
 
