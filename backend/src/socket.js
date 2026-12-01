@@ -33,9 +33,24 @@ const setupSockets = (io) => {
           socket.sessionId = decoded.sessionId;
           socket.machineId = decoded.machineId; // Optional
         } else {
-          socket.userId = decoded.id;
-          socket.userRole = decoded.role;
-          socket.companyId = decoded.companyId;
+          if (!decoded.id) {
+            return next(new Error('Authentication error: Missing admin user id'));
+          }
+
+          // Admin JWTs currently carry only the user id. Resolve authorization
+          // scope from the database instead of trusting optional token claims.
+          const user = await prisma.user.findUnique({
+            where: { id: decoded.id },
+            select: { id: true, role: true, companyId: true }
+          });
+
+          if (!user) {
+            return next(new Error('Authentication error: Admin user not found'));
+          }
+
+          socket.userId = user.id;
+          socket.userRole = String(user.role || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+          socket.companyId = user.companyId || null;
         }
         return next();
       } 
@@ -154,6 +169,10 @@ const setupSockets = (io) => {
       if (socket.companyId) {
         socket.join(`company_${socket.companyId}`);
       }
+
+      logger.info(
+        `Admin Socket.IO rooms assigned (role: ${socket.userRole || 'UNKNOWN'}, global: ${socket.userRole === 'SUPERADMIN'}, companyScoped: ${Boolean(socket.companyId)})`
+      );
     }
 
     socket.on('register_public_key', async ({ publicKey }) => {
