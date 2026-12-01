@@ -698,6 +698,82 @@ describe('UP-02: PostgreSQL Transaction-Wide Sibling Concurrency & Attempt Ceili
     expect(freshPayment.authorizedPrintAttempts).toBe(2);
   });
 
+  test('10a. Reconciler does not dispatch payment attempts at the cap or count a refused dispatch', async () => {
+    if (!isPort5433Available) return;
+    enforceSafety();
+
+    const capPaymentId = 'pay_reconcile_cap_' + crypto.randomBytes(4).toString('hex');
+    const refusedPaymentId = 'pay_reconcile_refused_' + crypto.randomBytes(4).toString('hex');
+    await prisma.payment.createMany({
+      data: [
+        {
+          id: capPaymentId, amount: 20, currency: 'INR', status: 'SUCCESS',
+          type: 'UPI', authorizedPrintAttempts: 3, legacyAttemptsUnknown: false,
+          gatewayOrderId: 'order_' + capPaymentId
+        },
+        {
+          id: refusedPaymentId, amount: 20, currency: 'INR', status: 'SUCCESS',
+          type: 'UPI', authorizedPrintAttempts: 1, legacyAttemptsUnknown: false,
+          gatewayOrderId: 'order_' + refusedPaymentId
+        }
+      ]
+    });
+
+    const capShortId = genShortId('reconcile_cap');
+    const refusedShortId = genShortId('reconcile_refused');
+    const oldTimestamp = new Date(Date.now() - 45000);
+    await prisma.printJob.createMany({
+      data: [
+        {
+          shortId: capShortId, documentId: defaultDoc.id, status: 'WAITING',
+          paymentId: capPaymentId, printAttempts: 1, legacyAttemptsUnknown: false,
+          cost: 20, updatedAt: oldTimestamp
+        },
+        {
+          shortId: refusedShortId, documentId: defaultDoc.id, status: 'WAITING',
+          paymentId: refusedPaymentId, printAttempts: 1, legacyAttemptsUnknown: false,
+          cost: 20, updatedAt: oldTimestamp
+        }
+      ]
+    });
+
+    const { reconcileStrandedWaitingJobs } = require('../src/services/queueService');
+    const scopedPrisma = {
+      printJob: {
+        findMany: (args) => prisma.printJob.findMany({
+          ...args,
+          where: { ...args.where, shortId: { in: [capShortId, refusedShortId] } }
+        })
+      }
+    };
+    const summary = await reconcileStrandedWaitingJobs({
+      prismaClient: scopedPrisma,
+      thresholdMs: 15000,
+      startPrintingProcessFn: async () => ({
+        success: false,
+        code: 'DISPATCH_REFUSED',
+        message: 'Test dispatch refusal'
+      })
+    });
+
+    expect(summary.scannedCount).toBe(2);
+    expect(summary.dispatchedCount).toBe(0);
+    expect(summary.skippedCount).toBe(2);
+    expect(summary.errors).toContainEqual({
+      shortId: refusedShortId,
+      error: 'Test dispatch refusal'
+    });
+
+    const [capJob, refusedJob] = await Promise.all([
+      prisma.printJob.findUnique({ where: { shortId: capShortId } }),
+      prisma.printJob.findUnique({ where: { shortId: refusedShortId } })
+    ]);
+    expect(capJob.status).toBe('WAITING');
+    expect(refusedJob.status).toBe('WAITING');
+    expect((await prisma.payment.findUnique({ where: { id: capPaymentId } })).authorizedPrintAttempts).toBe(3);
+    expect((await prisma.payment.findUnique({ where: { id: refusedPaymentId } })).authorizedPrintAttempts).toBe(1);
+  });
+
   test('11. In-process stranded WAITING reconcile: Retry commit + recovery + single dispatch + duplicate rejection on port 5433', async () => {
     if (!isPort5433Available) return;
     enforceSafety();

@@ -76,3 +76,61 @@ The implementation is verified by comprehensive unit and database integration te
 4. `tests/refund_idempotency_retry.test.js`: Unit tests for retry idempotency and gateway error mapping.
 5. `tests/job_resolution_concurrency.integration.test.js`: Multi-process PostgreSQL integration testing conflicting vs matching admin resolutions.
 6. `tests/refund_concurrent_retry.integration.test.js`: Multi-process PostgreSQL integration testing concurrent refund attempts and reconciliation recovery.
+
+## 6. Legacy QR alias and UP-02 migrations
+
+### 6.0 Migrations 00019/00020 - audited legacy QR to physical-printer binding
+
+Migration 20261127000019_legacy_printer_qr_bindings creates LegacyPrinterQrBinding. Each record links one existing machine-level PrinterQr to one exact PrinterDevice and stores the approval/revocation status, operator reason, approver identity, timestamps, and revocation reason. A unique constraint on printerQrId preserves one permanent binding record per legacy QR, including a revoked tombstone.
+
+The binding is not created automatically and does not rewrite existing PrinterQr or Session rows. Only SUPERADMIN may approve or revoke a binding, with a non-whitespace reason of at least 10 characters. Approval is limited to an unbound machine-level QR or its exact same-machine Phase 1 DISCOVERY_REQUIRED default placeholder, and to a target PrinterDevice that is on the same Machine, ACTIVE, approved, and bound to an exact Windows queue. It cannot override an already mapped real child-device QR. Revocation is terminal; the row remains as an audit tombstone and the same QR cannot be rebound. A replacement/new QR is required.
+
+Customer metadata and session resolution use only an explicitly ACTIVE, validated binding. The resolved session and signed mobile token are bound to the target printerDeviceId; availability is read from that exact device. Missing, stale, invalid, revoked, or ambiguous binding/telemetry fails closed and must not fall back to a different printer.
+
+Migration 20261128000020_legacy_printer_qr_binding_restrict_delete_actions replaces the three foreign-key delete actions with RESTRICT. The Prisma model must remain aligned with this final state. These restrictions preserve the approval/revocation tombstone and prevent silent remapping through deletion of the QR, Machine, or PrinterDevice.
+
+Legacy alias activation remains gated by ENABLE_MULTI_PRINTER_DISPATCH. No existing QR mapping is automatically approved or changed by these migrations.
+
+## 6.1 UP-02 Attempt Accounting Migrations
+
+### 6.1 Historical migration 00017 - transaction-wide attempt counters
+
+The immutable historical migration 20261120000017_add_printjob_print_attempts adds Payment.authorizedPrintAttempts, Payment.legacyAttemptsUnknown, PrintJob.printAttempts, and PrintJob.legacyAttemptsUnknown.
+
+The backfill is deliberately fail-closed:
+
+| Existing PrintJob status | Backfill behavior |
+|---|---|
+| COMPLETED / REFUNDED | Set printAttempts = 3; legacy-unknown remains false |
+| PRINTING | Set printAttempts = 3 and legacyAttemptsUnknown = true |
+| FAILED | Set both values to 3 / true when PrintHistory exists OR createdAt < NOW() |
+| WAITING / PENDING_PAYMENT with PrintHistory | Set both values to 3 / true |
+| WAITING / PENDING_PAYMENT without PrintHistory | Retain zero attempts and false legacy-unknown |
+
+**Important operational impact:** for rows already present when the migration runs, createdAt < NOW() will ordinarily be true. Therefore, practically all pre-existing FAILED jobs will be marked exhausted and legacy-unknown, even when no PrintHistory row exists. This intentionally avoids granting an old failed job a fresh attempt when its physical dispatch history cannot be proven. Operators should expect such jobs to remain blocked by the legacy safety gate rather than assume they are retryable.
+
+The Payment counter is backfilled from the sum of its PrintJobs' printAttempts, capped at three. The Payment legacy-unknown flag is set if any related PrintJob has unknown legacy history. The historical migration is preserved unchanged. A separate additive migration, 20261201000021_add_up02_backfill_indexes, creates indexes on PrintHistory.printJobId and PrintJob.paymentId. The Prisma schema declares the same indexes so the migration and model remain aligned.
+
+### 6.1.1 Legacy FAILED-job policy and approval boundary
+
+The implementation uses the conservative behavior described above: all pre-existing FAILED PrintJobs matching the migration predicate remain exhausted (printAttempts = 3) and fail-closed (legacyAttemptsUnknown = true), including rows without a PrintHistory record. The implementation must not introduce an automatic retry exception or reset these counters/flags.
+
+This documents the current implementation policy; it does not record explicit Product/Operations acceptance or deployment approval. Production rollout still requires the representative-database performance review, backup/restore verification, migration review, and separate explicit authorization described below.
+### 6.2 Historical migration 00018 - retry reservation ownership
+
+The immutable historical migration 20261121000018_add_printjob_reserved_for_retry adds PrintJob.reservedForRetry BOOLEAN NOT NULL DEFAULT false.
+
+The flag identifies a specific PrintJob that has been moved from FAILED to WAITING by an authorized operator retry. This per-job marker lets the stranded-job reconciler distinguish that retry from an ordinary waiting job or a sibling PrintJob sharing the same Payment. Existing rows are backfilled to false.
+
+When the authorized retry is dispatched, the queue transaction reserves the Payment attempt and claims WAITING -> PRINTING in the same database transaction; it increments PrintJob.printAttempts and clears reservedForRetry as part of that claim. If the claim fails, the transaction rolls back the Payment reservation as well. The generic PUT /api/jobs/:id/status service rejects FAILED -> WAITING transitions; retries must use POST /api/admin/dispatch-job, which owns the payment/refund advisory lock, retry marker, attempt reservation, and mandatory audit records.
+
+### 6.3 Required rollout order and safety boundary
+
+1. Review all five migration files and the backfill impact against a representative, isolated copy of the target database.
+2. Confirm the deployed application code includes the LegacyPrinterQrBinding model, SUPERADMIN approval/revocation routes, QR/session resolution and per-device telemetry path, plus all UP-02 attempt fields and reservedForRetry.
+3. Take and verify a restorable database backup immediately before any approved migration.
+4. Apply migrations in Prisma order: historical 00017 (UP-02 attempt counters and conservative backfill), historical 00018 (UP-02 reservedForRetry), 00019 (LegacyPrinterQrBinding), 00020 (restrictive LegacyPrinterQrBinding foreign-key actions), and 00021 (UP-02 supporting indexes). Verify the resulting schema and representative row counts/backfill values.
+5. Deploy the matching backend and Agent release only under a separately approved rollout plan.
+6. Keep unresolved legacy jobs fail-closed; do not manually reset counters or uncertainty flags to bypass the migration's safety policy. Verify the reconciler's payment-level >= 3 guard and ensure refused direct dispatch results are recorded as skipped rather than dispatched.
+
+These migrations have **not** been applied to Staging or Production by this PR. Documentation and CI verification do not constitute deployment approval. Any environment migration or rollout requires separate explicit authorization.

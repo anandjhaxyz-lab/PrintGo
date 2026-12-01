@@ -3,7 +3,7 @@ const crypto = require('crypto');
 const AppError = require('../../utils/AppError');
 const logger = require('../../utils/logger');
 const { DEFAULT_PAYMENT_MODE } = require('../../constants/paymentModes');
-const { isValidJobTransition, PRINT_JOB_TRANSITIONS, validateOperatorReason } = require('../../utils/stateMachine');
+const { isValidJobTransition, PRINT_JOB_TRANSITIONS } = require('../../utils/stateMachine');
 
 const generateShortId = () => crypto.randomBytes(4).toString('hex');
 
@@ -394,76 +394,14 @@ const updateJobStatus = async (shortId, status, user = null, options = {}) => {
     }, user);
   }
 
-  // 3. Authorized operator retry: FAILED -> WAITING
+  // FAILED -> WAITING retries must use POST /api/admin/dispatch-job.
+  // That route owns the payment/refund advisory lock, attempt reservation,
+  // retry marker, and mandatory audit records. Do not create a second path here.
   if (currentJob.status === 'FAILED' && status === 'WAITING') {
-    const reasonValidation = validateOperatorReason(options.reason);
-    if (!reasonValidation.valid) {
-      throw new AppError(reasonValidation.error, 400);
-    }
-
-    if (currentJob.legacyAttemptsUnknown) {
-      throw new AppError(`Job ${shortId} has unverified legacy attempt history. Re-dispatch is disallowed under UP-02.`, 409);
-    }
-
-    if ((currentJob.printAttempts || 0) >= 3) {
-      throw new AppError(`Maximum 3 print attempts exceeded for job ${shortId}.`, 409);
-    }
-
-    // Durable atomic transaction: retry claim + mandatory audit logging
-    const refreshedJob = await prisma.$transaction(async (tx) => {
-      const updateCount = await tx.printJob.updateMany({
-        where: {
-          id: currentJob.id,
-          status: 'FAILED',
-          legacyAttemptsUnknown: false,
-          printAttempts: { lt: 3 }
-        },
-        data: { status: 'WAITING' }
-      });
-
-      if (updateCount.count === 0) {
-        throw new AppError(`Conflict: Job ${shortId} is no longer in FAILED status or has reached attempt limit. Cannot retry.`, 409);
-      }
-
-      if (tx.activityLog) {
-        await tx.activityLog.create({
-          data: {
-            action: 'PRINT_JOB_AUTHORIZED_RETRY',
-            details: JSON.stringify({
-              jobId: currentJob.id,
-              shortId,
-              operatorId: user?.id || 'SYSTEM_OPERATOR',
-              operatorRole: user?.role || 'UNKNOWN',
-              operatorReason: reasonValidation.sanitized,
-              previousStatus: 'FAILED',
-              newStatus: 'WAITING'
-            }),
-            userId: user?.id || null,
-            machineId: currentJob.machineId || null,
-            ipAddress: options.ipAddress || null
-          }
-        });
-      }
-
-      if (tx.printHistory) {
-        await tx.printHistory.create({
-          data: {
-            printJobId: currentJob.id,
-            success: false,
-            errorDetails: `Authorized operator retry: ${reasonValidation.sanitized}`,
-            completedAt: new Date()
-          }
-        });
-      }
-
-      return await tx.printJob.findUnique({ where: { shortId } });
-    });
-
-    logger.info(`Job ${shortId} authorized retry from FAILED to WAITING by ${user?.role || 'UNKNOWN'} (${user?.id || 'SYSTEM'})`);
-    return refreshedJob;
+    throw new AppError('Authorized retries must use the admin dispatch workflow.', 409);
   }
 
-  // 4. For other valid transitions (e.g. PENDING_PAYMENT -> WAITING, WAITING -> CANCELLED, FAILED -> CANCELLED)
+  // 3. For other valid transitions (e.g. PENDING_PAYMENT -> WAITING, WAITING -> CANCELLED, FAILED -> CANCELLED)
   const job = await prisma.printJob.update({
     where: { shortId },
     data: { status }

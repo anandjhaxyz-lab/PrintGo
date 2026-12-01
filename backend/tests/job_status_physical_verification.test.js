@@ -59,6 +59,27 @@ describe('P1 Job Status & Physical Verification Security Remediation', () => {
     process.env.ENABLE_MULTI_PRINTER_DISPATCH = 'true';
   });
 
+  it('rejects FAILED -> WAITING through the generic status service, even if a caller supplies an authorization flag', async () => {
+    prisma.printJob.findUnique.mockResolvedValue({
+      ...baseJob,
+      status: 'FAILED',
+      paymentId: 'pay-uuid-101',
+      printAttempts: 1,
+      legacyAttemptsUnknown: false
+    });
+
+    await expect(
+      jobsService.updateJobStatus('job101', 'WAITING', superadmin, {
+        reason: 'Operator confirmed the printer is ready for retry',
+        authorizedRetry: true
+      })
+    ).rejects.toThrow('Authorized retries must use the admin dispatch workflow.');
+
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(prisma.printJob.update).not.toHaveBeenCalled();
+    expect(prisma.printHistory.create).not.toHaveBeenCalled();
+  });
+
   // -------------------------------------------------------------------------
   // 1. PRINTING → COMPLETED without authorized physical confirmation: rejected
   // -------------------------------------------------------------------------

@@ -273,11 +273,11 @@ const processJob = async (shortId, options = {}) => {
     // and atomic claim of the PrintJob from WAITING to PRINTING.
     const executeReservation = async (client) => {
       // Step A: If paymentId is present, check and reserve attempts.
-      // If isAuthorizedRetry is true:
-      // The retry transaction in admin.routes.js already atomically incremented Payment.authorizedPrintAttempts before commit.
-      // Therefore, we do not double-increment Payment.authorizedPrintAttempts here.
-      // If isAuthorizedRetry is false:
-      // This is a fresh/standard dispatch that must atomically claim an attempt on the Payment row.
+      // For an operator-authorized retry, reserve the Payment attempt here inside
+      // this same transaction, after rechecking payment/refund/attempt invariants.
+      // The WAITING -> PRINTING PrintJob claim shares this transaction, so a
+      // failed job claim rolls back both the Payment and PrintJob counter changes.
+      // A standard dispatch also reserves its Payment attempt in this transaction.
       if (dbJob.paymentId) {
         if (!isAuthorizedRetry) {
           const payRes = await client.payment.updateMany({
@@ -1061,6 +1061,10 @@ const reconcileStrandedWaitingJobs = async (options = {}) => {
     errors: []
   };
 
+  const dispatchWaitingJob = typeof options.startPrintingProcessFn === 'function'
+    ? options.startPrintingProcessFn
+    : startPrintingProcess;
+
   for (const job of strandedJobs) {
     // 1. Payment sanity: if payment is linked, must be SUCCESS
     if (job.payment && job.payment.status !== 'SUCCESS') {
@@ -1089,7 +1093,7 @@ const reconcileStrandedWaitingJobs = async (options = {}) => {
     }
 
     // 3. Attempt ceiling check on payment
-    if (job.payment && (job.payment.authorizedPrintAttempts > MAX_PRINT_ATTEMPTS || job.payment.legacyAttemptsUnknown)) {
+    if (job.payment && ((job.payment.authorizedPrintAttempts ?? 0) >= MAX_PRINT_ATTEMPTS || job.payment.legacyAttemptsUnknown)) {
       summary.skippedCount++;
       continue;
     }
@@ -1100,10 +1104,20 @@ const reconcileStrandedWaitingJobs = async (options = {}) => {
     // heuristic that could not distinguish which sibling owns the reservation.
     const alreadyReserved = Boolean(job.reservedForRetry);
 
-    // 4. Safe dispatch via startPrintingProcess (which atomically claims WAITING -> PRINTING)
+    // 4. Safe dispatch via the queue entry point (which atomically claims WAITING -> PRINTING)
     try {
       console.log(`[STRANDED_JOB_RECONCILER] Resuming stranded WAITING job ${job.shortId}...`);
-      await startPrintingProcess(job.shortId, io, { isAuthorizedRetry: alreadyReserved });
+      const dispatchResult = await dispatchWaitingJob(job.shortId, io, { isAuthorizedRetry: alreadyReserved });
+      if (dispatchResult && dispatchResult.success === false) {
+        summary.skippedCount++;
+        summary.errors.push({
+          shortId: job.shortId,
+          error: dispatchResult.message || dispatchResult.code || 'Dispatch was refused'
+        });
+        continue;
+      }
+      // Redis mode returns the accepted queue job; direct/test mode returns the processor result.
+      // Count only accepted queue submissions or successful direct dispatches.
       summary.dispatchedCount++;
     } catch (dispatchErr) {
       summary.failedCount++;
