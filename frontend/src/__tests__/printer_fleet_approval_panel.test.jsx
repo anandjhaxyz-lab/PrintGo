@@ -60,13 +60,25 @@ describe('Phase 3B.3 — PrinterFleetApprovalPanel Safe Non-Default Approval', (
     vi.restoreAllMocks();
   });
 
-  it('1. Loads and renders pending discoveries for HP and Canon', async () => {
+  it('1. Keeps the long pending queue list collapsed by default and expands it on request', async () => {
     render(<PrinterFleetApprovalPanel currentUser={currentUser} />);
 
+    const toggle = await screen.findByRole('button', { name: /Pending Windows queue approvals 2 Show list/i });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText('HP LaserJet Professional M1136 MFP (Copy 1)')).not.toBeInTheDocument();
+    expect(screen.queryByText('Canon Generic Plus UFR II (Copy 2)')).not.toBeInTheDocument();
+
+    fireEvent.click(toggle);
+
     await waitFor(() => {
-      expect(screen.getByText(/HP LaserJet Professional M1136 MFP \(Copy 1\)/i)).toBeInTheDocument();
-      expect(screen.getByText(/Canon Generic Plus UFR II \(Copy 2\)/i)).toBeInTheDocument();
+      expect(toggle).toHaveAttribute('aria-expanded', 'true');
+      expect(screen.getByText('HP LaserJet Professional M1136 MFP (Copy 1)')).toBeInTheDocument();
+      expect(screen.getByText('Canon Generic Plus UFR II (Copy 2)')).toBeInTheDocument();
     });
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText('HP LaserJet Professional M1136 MFP (Copy 1)')).not.toBeInTheDocument();
   });
 
   it('2. Submits approval request explicitly containing { displayName, isDefault: false } for Target 1 (HP)', async () => {
@@ -89,11 +101,10 @@ describe('Phase 3B.3 — PrinterFleetApprovalPanel Safe Non-Default Approval', (
 
     render(<PrinterFleetApprovalPanel currentUser={currentUser} />);
 
-    await waitFor(() => {
-      expect(screen.getByText(/HP LaserJet Professional M1136 MFP \(Copy 1\)/i)).toBeInTheDocument();
-    });
+    await screen.findByRole('button', { name: /Pending Windows queue approvals 2 Show list/i });
 
-    const approveButtons = screen.getAllByRole('button', { name: /Approve & Register Printer/i });
+    fireEvent.click(screen.getByRole('button', { name: /Pending Windows queue approvals 2 Show list/i }));
+    const approveButtons = await screen.findAllByRole('button', { name: /Approve & Register Printer/i });
     expect(approveButtons.length).toBe(2);
 
     fireEvent.click(approveButtons[0]);
@@ -130,11 +141,10 @@ describe('Phase 3B.3 — PrinterFleetApprovalPanel Safe Non-Default Approval', (
 
     render(<PrinterFleetApprovalPanel currentUser={currentUser} />);
 
-    await waitFor(() => {
-      expect(screen.getByText(/Canon Generic Plus UFR II \(Copy 2\)/i)).toBeInTheDocument();
-    });
+    await screen.findByRole('button', { name: /Pending Windows queue approvals 2 Show list/i });
 
-    const approveButtons = screen.getAllByRole('button', { name: /Approve & Register Printer/i });
+    fireEvent.click(screen.getByRole('button', { name: /Pending Windows queue approvals 2 Show list/i }));
+    const approveButtons = await screen.findAllByRole('button', { name: /Approve & Register Printer/i });
     fireEvent.click(approveButtons[1]);
 
     await waitFor(() => {

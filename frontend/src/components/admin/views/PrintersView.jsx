@@ -35,6 +35,11 @@ import {
 import { PrinterAdSuppressionModal } from './PrinterAdSuppressionModal';
 import { PrinterFleetApprovalPanel } from './PrinterFleetApprovalPanel';
 
+import {
+  getMachineIdsWithActiveDeviceQr,
+  shouldShowLegacyCounterQr
+} from '../../../utils/printerQrVisibility';
+
 const API_URL = import.meta.env.VITE_API_URL || '';
 
 export const PrintersView = ({
@@ -50,6 +55,11 @@ export const PrintersView = ({
   const [isLoadingQrs, setIsLoadingQrs] = useState(false);
   const [globalError, setGlobalError] = useState('');
   const [globalSuccess, setGlobalSuccess] = useState('');
+  const [machinesWithActiveDeviceQr, setMachinesWithActiveDeviceQr] = useState(() => new Set());
+
+  const handleFleetDevicesLoaded = useCallback((devices) => {
+    setMachinesWithActiveDeviceQr(getMachineIdsWithActiveDeviceQr(devices));
+  }, []);
 
   // Modals state
   const [previewState, setPreviewState] = useState({ isOpen: false, qr: null, machine: null });
@@ -260,7 +270,11 @@ export const PrintersView = ({
 
   return (
     <div>
-      <PrinterFleetApprovalPanel currentUser={currentUser} printerDeviceStatuses={printerDeviceStatuses} />
+      <PrinterFleetApprovalPanel
+        currentUser={currentUser}
+        printerDeviceStatuses={printerDeviceStatuses}
+        onDevicesLoaded={handleFleetDevicesLoaded}
+      />
       {/* Global Alerts */}
       {globalSuccess && (
         <div
@@ -390,6 +404,8 @@ export const PrintersView = ({
             }
 
             const isAuthorized = canManageMachine(machine);
+            const machineHasActiveDeviceQr = machinesWithActiveDeviceQr.has(machine.id);
+            const showLegacyCounterQr = shouldShowLegacyCounterQr({ machineHasActiveDeviceQr, qrStatus });
 
             return (
               <div
@@ -455,7 +471,8 @@ export const PrintersView = ({
                     </div>
                   </div>
 
-                  {/* DEDICATED PERMANENT PRINTER QR SECTION */}
+                  {/* Legacy machine-level QR is hidden when physical printers already have their own active QRs. */}
+                  {showLegacyCounterQr ? (
                   <div
                     style={{
                       border: '1px solid #e2e8f0',
@@ -655,6 +672,23 @@ export const PrintersView = ({
                       )}
                     </div>
                   </div>
+                  ) : (
+                    <div style={{ marginBottom: '0.75rem', padding: '0.65rem 0.75rem', border: '1px solid #e2e8f0', borderRadius: '9px', background: '#f8fafc', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', flexWrap: 'wrap' }}>
+                      <span style={{ color: '#64748b', fontSize: '0.7rem' }}>
+                        Each physical printer has its own permanent QR in Multi-Printer Fleet. Older counter QR records are retained in the audit ledger.
+                      </span>
+                      {hasQrHistory && (
+                        <button
+                          type="button"
+                          onClick={() => handleOpenLedger(machine)}
+                          style={{ padding: '5px 8px', background: '#fff', color: '#475569', border: '1px solid #cbd5e1', borderRadius: '6px', fontSize: '0.6875rem', fontWeight: 600, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                          title="View legacy QR audit history"
+                        >
+                          <History size={12} /> Legacy QR history
+                        </button>
+                      )}
+                    </div>
+                  )}
 
                   {/* MACHINE PAYMENT OPERATING MODE CONFIGURATION */}
                   <div

@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import axios from 'axios';
 import { QRCodeSVG } from 'qrcode.react';
-import { Printer, RefreshCw, CheckCircle2, AlertCircle, Clock, QrCode, Copy, X } from 'lucide-react';
+import { Printer, RefreshCw, CheckCircle2, AlertCircle, Clock, QrCode, Copy, X, ChevronDown } from 'lucide-react';
 
 const API_URL = import.meta.env.VITE_API_URL || '';
 const PRINTER_TELEMETRY_FRESHNESS_MS = 90_000;
@@ -55,9 +55,10 @@ const PrinterDeviceHealthStatus = ({ device, liveStatus, nowMs }) => {
   );
 };
 
-export const PrinterFleetApprovalPanel = ({ currentUser, printerDeviceStatuses = {} }) => {
+export const PrinterFleetApprovalPanel = ({ currentUser, printerDeviceStatuses = {}, onDevicesLoaded }) => {
   const [discoveries, setDiscoveries] = useState([]);
   const [devices, setDevices] = useState([]);
+  const [showPendingDiscoveries, setShowPendingDiscoveries] = useState(false);
   const [deviceQrEnabled, setDeviceQrEnabled] = useState(false);
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState(null);
@@ -77,14 +78,18 @@ export const PrinterFleetApprovalPanel = ({ currentUser, printerDeviceStatuses =
         axios.get(`${API_URL}/api/admin/printer-devices`, { params: { limit: 100 } })
       ]);
       setDiscoveries(discoveryResponse.data?.data?.discoveries || []);
-      setDevices(deviceResponse.data?.data?.devices || []);
+      const loadedDevices = deviceResponse.data?.data?.devices || [];
+      setDevices(loadedDevices);
+      if (typeof onDevicesLoaded === 'function') {
+        onDevicesLoaded(loadedDevices);
+      }
       setDeviceQrEnabled(deviceResponse.data?.data?.deviceQrEnabled === true);
     } catch (loadError) {
       setError(loadError.response?.data?.error || loadError.message || 'Could not load printer fleet information.');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [onDevicesLoaded]);
 
   useEffect(() => {
     loadFleet();
@@ -342,43 +347,76 @@ export const PrinterFleetApprovalPanel = ({ currentUser, printerDeviceStatuses =
       )}
 
       <div style={{ marginTop: '1.1rem' }}>
-        <h4 style={{ margin: '0 0 0.55rem', fontSize: '0.82rem', color: '#0f172a' }}>Pending Windows queue approvals ({discoveries.length})</h4>
-        {loading && discoveries.length === 0 ? (
-          <p style={{ color: '#64748b', fontSize: '0.8rem' }}>Loading Agent discovery inventory…</p>
-        ) : discoveries.length === 0 ? (
-          <p style={{ color: '#64748b', fontSize: '0.78rem' }}>No pending discoveries. The Windows Agent must connect and report its installed printer queues first.</p>
-        ) : (
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '0.75rem' }}>
-            {discoveries.map((item) => (
-              <article key={item.id} style={{ border: '1px solid #e2e8f0', borderRadius: '10px', padding: '0.85rem', minWidth: 0 }}>
-                <div style={{ fontWeight: 700, color: '#0f172a', fontSize: '0.85rem' }}>{item.machine?.name || 'Unknown Machine'}</div>
-                <div style={{ color: '#64748b', fontSize: '0.7rem', marginTop: '2px' }}>{item.machine?.location || 'Location not set'}</div>
-                <div style={{ marginTop: '0.65rem', fontSize: '0.8rem', color: '#1e293b', overflowWrap: 'anywhere' }}>
-                  <strong>Exact Windows queue:</strong> {item.windowsPrinterName}
-                </div>
-                <div style={{ marginTop: '0.35rem', fontSize: '0.72rem', color: '#64748b', lineHeight: 1.55 }}>
-                  <div>Driver: {item.driverName || 'Not reported'}</div>
-                  <div>Port: {item.portName || 'Not reported'}</div>
-                  <div>Connection: {item.connectionType || 'Unknown'}{item.isDefault ? ' · Windows default' : ''}</div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '4px', marginTop: '4px' }}>
-                    <Clock size={12} /> Last seen: {item.lastSeenAt ? new Date(item.lastSeenAt).toLocaleString() : 'Unknown'}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => approve(item)}
-                  disabled={!canApprove || busyId !== null}
-                  style={{
-                    marginTop: '0.8rem', width: '100%', padding: '8px 10px', borderRadius: '8px',
-                    border: '1px solid #1d4ed8', background: canApprove ? '#1d4ed8' : '#94a3b8',
-                    color: '#fff', fontSize: '0.75rem', fontWeight: 700,
-                    cursor: canApprove && busyId === null ? 'pointer' : 'not-allowed'
-                  }}
-                >
-                  {busyId === item.id ? 'Approving…' : 'Approve & Register Printer'}
-                </button>
-              </article>
-            ))}
+        <button
+          type="button"
+          aria-expanded={showPendingDiscoveries}
+          aria-controls="pending-windows-queue-list"
+          onClick={() => setShowPendingDiscoveries((expanded) => !expanded)}
+          style={{
+            width: '100%',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '0.75rem',
+            padding: '0.55rem 0',
+            border: 0,
+            background: 'transparent',
+            color: '#0f172a',
+            textAlign: 'left',
+            cursor: 'pointer'
+          }}
+        >
+          <span style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', fontSize: '0.82rem', fontWeight: 700 }}>
+            Pending Windows queue approvals
+            <span style={{ padding: '2px 7px', borderRadius: '999px', background: discoveries.length ? '#f1f5f9' : '#ecfdf5', color: discoveries.length ? '#475569' : '#047857', fontSize: '0.7rem' }}>
+              {discoveries.length}
+            </span>
+          </span>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', color: '#475569', fontSize: '0.72rem', fontWeight: 600, whiteSpace: 'nowrap' }}>
+            {showPendingDiscoveries ? 'Hide list' : 'Show list'}
+            <ChevronDown size={15} style={{ transform: showPendingDiscoveries ? 'rotate(180deg)' : 'rotate(0deg)', transition: 'transform 150ms ease' }} />
+          </span>
+        </button>
+        {showPendingDiscoveries && (
+          <div id="pending-windows-queue-list" style={{ marginTop: '0.45rem' }}>
+            {loading && discoveries.length === 0 ? (
+              <p style={{ color: '#64748b', fontSize: '0.8rem' }}>Loading Agent discovery inventory…</p>
+            ) : discoveries.length === 0 ? (
+              <p style={{ color: '#64748b', fontSize: '0.78rem' }}>No pending discoveries. The Windows Agent must connect and report its installed printer queues first.</p>
+            ) : (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '0.75rem' }}>
+                {discoveries.map((item) => (
+                  <article key={item.id} style={{ border: '1px solid #e2e8f0', borderRadius: '10px', padding: '0.85rem', minWidth: 0 }}>
+                    <div style={{ fontWeight: 700, color: '#0f172a', fontSize: '0.85rem' }}>{item.machine?.name || 'Unknown Machine'}</div>
+                    <div style={{ color: '#64748b', fontSize: '0.7rem', marginTop: '2px' }}>{item.machine?.location || 'Location not set'}</div>
+                    <div style={{ marginTop: '0.65rem', fontSize: '0.8rem', color: '#1e293b', overflowWrap: 'anywhere' }}>
+                      <strong>Exact Windows queue:</strong> {item.windowsPrinterName}
+                    </div>
+                    <div style={{ marginTop: '0.35rem', fontSize: '0.72rem', color: '#64748b', lineHeight: 1.55 }}>
+                      <div>Driver: {item.driverName || 'Not reported'}</div>
+                      <div>Port: {item.portName || 'Not reported'}</div>
+                      <div>Connection: {item.connectionType || 'Unknown'}{item.isDefault ? ' · Windows default' : ''}</div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '4px', marginTop: '4px' }}>
+                        <Clock size={12} /> Last seen: {item.lastSeenAt ? new Date(item.lastSeenAt).toLocaleString() : 'Unknown'}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => approve(item)}
+                      disabled={!canApprove || busyId !== null}
+                      style={{
+                        marginTop: '0.8rem', width: '100%', padding: '8px 10px', borderRadius: '8px',
+                        border: '1px solid #1d4ed8', background: canApprove ? '#1d4ed8' : '#94a3b8',
+                        color: '#fff', fontSize: '0.75rem', fontWeight: 700,
+                        cursor: canApprove && busyId === null ? 'pointer' : 'not-allowed'
+                      }}
+                    >
+                      {busyId === item.id ? 'Approving…' : 'Approve & Register Printer'}
+                    </button>
+                  </article>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </div>
