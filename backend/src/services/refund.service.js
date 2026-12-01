@@ -47,6 +47,7 @@ const createRefund = async (params) => {
   } = params;
 
   if (!paymentId) throw new AppError('Payment ID is required', 400);
+  let effectiveAmount = amount;
 
   // 1. Check Idempotency Key before acquiring heavy locks
   if (idempotencyKey) {
@@ -58,6 +59,14 @@ const createRefund = async (params) => {
       // Validate payment ownership: key must belong to the requested payment
       if (existingRefund.paymentId !== paymentId) {
         throw new AppError(`Idempotency key '${idempotencyKey}' is already bound to another payment (${existingRefund.paymentId}). Cross-payment key reuse is forbidden.`, 409);
+      }
+      // An idempotency key identifies one immutable refund amount as well as one
+      // payment. Replays cannot silently alter the amount sent to Cashfree.
+      if (amount !== undefined && amount !== null && toCents(amount) !== toCents(existingRefund.amount)) {
+        throw new AppError('Idempotency key is already bound to a different refund amount. Use the original amount or a new refund request.', 409);
+      }
+      if (amount === undefined || amount === null) {
+        effectiveAmount = existingRefund.amount;
       }
       // Prisma loads the linked payment (including PrintJob cash-mode markers)
       // with the idempotency record, so cash cannot bypass this early return.
@@ -131,8 +140,8 @@ const createRefund = async (params) => {
   }
 
   // Determine requested refund amount
-  const requestedCents = amount !== undefined && amount !== null
-    ? toCents(amount)
+  const requestedCents = effectiveAmount !== undefined && effectiveAmount !== null
+    ? toCents(effectiveAmount)
     : remainingCents;
 
   if (isNaN(requestedCents) || requestedCents <= 0) {
@@ -182,6 +191,9 @@ const createRefund = async (params) => {
         if (freshExisting.paymentId !== payment.id) {
           throw new AppError(`Idempotency key '${idempotencyKey}' is already bound to another payment (${freshExisting.paymentId}). Cross-payment key reuse is forbidden.`, 409);
         }
+        if (toCents(freshExisting.amount) !== toCents(finalRefundAmount)) {
+          throw new AppError('Idempotency key is already bound to a different refund amount. Use the original amount or a new refund request.', 409);
+        }
         if (freshExisting.status === 'SUCCESS' || freshExisting.status === 'PROCESSING') {
           return { refund: freshExisting, shouldDispatchGateway: false };
         }
@@ -195,7 +207,6 @@ const createRefund = async (params) => {
             data: {
               status: 'PROCESSING',
               retryEligible: false,
-              amount: finalRefundAmount,
               gatewayRefundId: freshExisting.gatewayRefundId || uniqueRefundId,
               failureReason: null,
               initiatedBy: user?.id || initiatedBy
@@ -372,7 +383,16 @@ const createRefund = async (params) => {
         logger.warn(`Could not fetch details for duplicate refund ${refundIdForGateway}: ${recErr.message}`);
       }
 
-      if (recDetails && recDetails.success && (recDetails.status === 'SUCCESS' || recDetails.status === 'PENDING')) {
+      const duplicateMatchesIntent = Boolean(
+        recDetails &&
+        recDetails.success &&
+        recDetails.refundId === refundIdForGateway &&
+        recDetails.orderId === payment.gatewayOrderId &&
+        Number.isFinite(Number(recDetails.amount)) &&
+        toCents(recDetails.amount) === toCents(finalRefundAmount)
+      );
+
+      if (duplicateMatchesIntent && (recDetails.status === 'SUCCESS' || recDetails.status === 'PENDING')) {
         const isGwPending = recDetails.status === 'PENDING';
         const finalStatus = isGwPending ? 'PROCESSING' : 'SUCCESS';
 
@@ -419,7 +439,9 @@ const createRefund = async (params) => {
           data: {
             status: 'PROCESSING',
             retryEligible: false,
-            failureReason: 'Provider reported refund already exists. Retained in PROCESSING for external reconciliation.',
+            failureReason: duplicateMatchesIntent
+              ? 'Provider reported refund already exists but returned an unsupported status. Retained in PROCESSING for external reconciliation.'
+              : 'Provider duplicate response could not be verified against the persisted refund ID, order ID, and exact amount. Retained in PROCESSING for external reconciliation.',
             gatewayResponse: redactSensitiveData(gatewayResult.rawResponse)
           }
         });
@@ -444,6 +466,10 @@ const createRefund = async (params) => {
               discrepancyType: 'DUPLICATE_REFUND_REPORTED',
               details: JSON.stringify({
                 gatewayRefundId: refundIdForGateway,
+                requestedAmount: finalRefundAmount,
+                providerRefundId: recDetails?.refundId || null,
+                providerOrderId: recDetails?.orderId || null,
+                providerAmount: Number.isFinite(Number(recDetails?.amount)) ? Number(recDetails.amount) : null,
                 error: gatewayResult.error
               })
             }

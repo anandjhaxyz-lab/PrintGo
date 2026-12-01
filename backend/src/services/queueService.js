@@ -279,10 +279,58 @@ const processJob = async (shortId, options = {}) => {
       // failed job claim rolls back both the Payment and PrintJob counter changes.
       // A standard dispatch also reserves its Payment attempt in this transaction.
       if (dbJob.paymentId) {
+        // Serialize every payment-backed dispatch with the refund path. Normal
+        // dispatches must use the same lock as refunds and authorized retries.
+        if (typeof client.$executeRawUnsafe !== 'function') {
+          throw new Error('Payment advisory lock is unavailable; refusing payment-backed print dispatch.');
+        }
+        await client.$executeRawUnsafe(
+          `SELECT pg_advisory_xact_lock(hashtext('payment_refund_${dbJob.paymentId}'))`
+        );
+
+        const currentPayment = await client.payment.findUnique({
+          where: { id: dbJob.paymentId },
+          select: {
+            status: true,
+            authorizedPrintAttempts: true,
+            legacyAttemptsUnknown: true
+          }
+        });
+        if (!currentPayment || currentPayment.status !== 'SUCCESS') {
+          const err = new Error(`Payment transaction ${dbJob.paymentId} is not confirmed as SUCCESS.`);
+          err.code = 'PAYMENT_NOT_CONFIRMED';
+          throw err;
+        }
+        if (currentPayment.legacyAttemptsUnknown) {
+          const err = new Error(`Payment transaction ${dbJob.paymentId} has unverified legacy attempt history.`);
+          err.code = 'LEGACY_ATTEMPTS_EXHAUSTED';
+          throw err;
+        }
+        if ((currentPayment.authorizedPrintAttempts ?? 0) >= MAX_PRINT_ATTEMPTS) {
+          const err = new Error(`Maximum ${MAX_PRINT_ATTEMPTS} print attempts exceeded for payment transaction ${dbJob.paymentId}. Total attempts: ${currentPayment.authorizedPrintAttempts}.`);
+          err.code = 'MAX_PRINT_ATTEMPTS_EXCEEDED';
+          err.attempts = currentPayment.authorizedPrintAttempts;
+          err.maxAttempts = MAX_PRINT_ATTEMPTS;
+          throw err;
+        }
+
+        const activeRefund = await client.refund.findFirst({
+          where: {
+            paymentId: dbJob.paymentId,
+            status: { in: ['SUCCESS', 'PROCESSING', 'PENDING'] }
+          }
+        });
+        if (activeRefund) {
+          const err = new Error(`Payment transaction ${dbJob.paymentId} has an active or completed refund.`);
+          err.code = 'PAYMENT_ALREADY_REFUNDED';
+          throw err;
+        }
+
         if (!isAuthorizedRetry) {
           const payRes = await client.payment.updateMany({
             where: {
               id: dbJob.paymentId,
+              status: 'SUCCESS',
               authorizedPrintAttempts: { lt: MAX_PRINT_ATTEMPTS },
               legacyAttemptsUnknown: false
             },
@@ -441,7 +489,7 @@ const processJob = async (shortId, options = {}) => {
         };
       }
       if (resErr.code === 'PAYMENT_NOT_CONFIRMED' || resErr.code === 'PAYMENT_ALREADY_REFUNDED') {
-        console.warn(`Job ${shortId}: authorized retry blocked [${resErr.code}]: ${resErr.message}`);
+        console.warn(`Job ${shortId}: payment-backed dispatch blocked [${resErr.code}]: ${resErr.message}`);
         return {
           success: false,
           code: resErr.code,

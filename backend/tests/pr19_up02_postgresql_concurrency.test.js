@@ -643,6 +643,75 @@ describe('UP-02: PostgreSQL Transaction-Wide Sibling Concurrency & Attempt Ceili
     expect(finalPayment.authorizedPrintAttempts).toBeLessThanOrEqual(3);
   });
 
+  test('9a. Real PostgreSQL Concurrency on Port 5433: Normal Print Dispatch vs Financial Refund Synchronization', async () => {
+    if (!isPort5433Available) return;
+    enforceSafety();
+
+    const queueService = require('../src/services/queueService');
+    const paymentId = 'pay_normal_sync_' + crypto.randomBytes(4).toString('hex');
+    await prisma.payment.create({
+      data: {
+        id: paymentId,
+        amount: 50,
+        currency: 'INR',
+        status: 'SUCCESS',
+        type: 'UPI',
+        authorizedPrintAttempts: 0,
+        legacyAttemptsUnknown: false,
+        gatewayOrderId: 'order_' + paymentId,
+        gatewayPaymentId: 'cf_pay_' + paymentId
+      }
+    });
+
+    const shortId = genShortId('normal_sync');
+    await prisma.printJob.create({
+      data: {
+        shortId,
+        documentId: defaultDoc.id,
+        status: 'WAITING',
+        paymentId,
+        printAttempts: 0,
+        legacyAttemptsUnknown: false,
+        cost: 50
+      }
+    });
+
+    const idempKey = 'idemp_normal_sync_' + paymentId;
+    const [dispatchResult, refundRes] = await Promise.all([
+      queueService.processJob(shortId),
+      request(app).post('/api/admin/refunds').send({
+        paymentId,
+        amount: 50,
+        reason: 'Customer requested refund concurrently',
+        idempotencyKey: idempKey
+      })
+    ]);
+
+    const dispatchSucceeded = dispatchResult?.success === true;
+    const refundSucceeded = refundRes.status === 201 && refundRes.body.success === true;
+    expect(dispatchSucceeded !== refundSucceeded).toBe(true);
+
+    const finalJob = await prisma.printJob.findUnique({ where: { shortId } });
+    const finalPayment = await prisma.payment.findUnique({ where: { id: paymentId } });
+
+    if (dispatchSucceeded) {
+      expect(refundRes.status).toBe(409);
+      expect(refundRes.body.error).toMatch(/Active print job is currently in progress/i);
+      expect(finalJob.status).toBe('PRINTING');
+      expect(finalJob.printAttempts).toBe(1);
+      expect(finalPayment.authorizedPrintAttempts).toBe(1);
+      expect(await prisma.refund.count({ where: { paymentId } })).toBe(0);
+    } else {
+      expect(['PAYMENT_ALREADY_REFUNDED', 'PAYMENT_NOT_CONFIRMED']).toContain(dispatchResult.code);
+      expect(finalJob.status).toBe('WAITING');
+      expect(finalJob.printAttempts).toBe(0);
+      expect(finalPayment.authorizedPrintAttempts).toBe(0);
+      const refund = await prisma.refund.findFirst({ where: { paymentId } });
+      expect(refund).not.toBeNull();
+      expect(['SUCCESS', 'PROCESSING']).toContain(refund.status);
+    }
+  });
+
   test('10. Stranded WAITING Job Reconciler: Recovers authorized retry stranded during crash window', async () => {
     if (!isPort5433Available) return;
     enforceSafety();

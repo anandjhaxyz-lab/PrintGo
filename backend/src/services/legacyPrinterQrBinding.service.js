@@ -1,4 +1,5 @@
 const AppError = require('../utils/AppError');
+const { validateOperatorReason } = require('../utils/stateMachine');
 
 const validateLegacyQrAlias = ({ qr, binding, device }) => {
   if (!qr || qr.status !== 'ACTIVE' || !qr.machineId) throw new AppError('Legacy QR is not active or machine-bound.', 403);
@@ -31,7 +32,9 @@ const validateLegacyQrAlias = ({ qr, binding, device }) => {
 };
 
 const approveLegacyQrBinding = async ({ prisma, qrId, printerDeviceId, reason, user }) => {
-  if (!reason || typeof reason !== 'string' || reason.trim().length < 10) throw new AppError('A meaningful approval reason of at least 10 non-whitespace characters is required.', 400);
+  const reasonValidation = validateOperatorReason(reason);
+  if (!reasonValidation.valid) throw new AppError(reasonValidation.error, 400);
+  const cleanReason = reasonValidation.sanitized;
   if (!user || user.role !== 'SUPERADMIN') throw new AppError('Only SUPERADMIN may approve a legacy QR printer alias.', 403);
   return prisma.$transaction(async (tx) => {
     const qrs = await tx.$queryRawUnsafe('SELECT id, "machineId", "printerDeviceId", status FROM "PrinterQr" WHERE id = $1 FOR UPDATE', qrId);
@@ -61,13 +64,15 @@ const approveLegacyQrBinding = async ({ prisma, qrId, printerDeviceId, reason, u
     const existing = await tx.$queryRawUnsafe('SELECT id FROM "LegacyPrinterQrBinding" WHERE "printerQrId" = $1 FOR UPDATE', qrId);
     if (existing?.length) throw new AppError('A legacy QR binding record already exists; use the audited revoke/review workflow.', 409);
     const id = require('crypto').randomUUID();
-    await tx.$executeRawUnsafe('INSERT INTO "LegacyPrinterQrBinding" ("id","printerQrId","machineId","printerDeviceId","status","reason","approvedAt","approvedBy","createdAt","updatedAt") VALUES ($1,$2,$3,$4,$5,$6,NOW(),$7,NOW(),NOW())', id, qr.id, qr.machineId, device.id, 'ACTIVE', reason.trim(), user.id || user.email);
+    await tx.$executeRawUnsafe('INSERT INTO "LegacyPrinterQrBinding" ("id","printerQrId","machineId","printerDeviceId","status","reason","approvedAt","approvedBy","createdAt","updatedAt") VALUES ($1,$2,$3,$4,$5,$6,NOW(),$7,NOW(),NOW())', id, qr.id, qr.machineId, device.id, 'ACTIVE', cleanReason, user.id || user.email);
     return { id, printerQrId: qr.id, machineId: qr.machineId, printerDeviceId: device.id, status: 'ACTIVE' };
   }, { maxWait: 10000, timeout: 10000 });
 };
 
 const revokeLegacyQrBinding = async ({ prisma, qrId, reason, user }) => {
-  if (!reason || typeof reason !== 'string' || reason.trim().length < 10) throw new AppError('A meaningful revocation reason of at least 10 non-whitespace characters is required.', 400);
+  const reasonValidation = validateOperatorReason(reason);
+  if (!reasonValidation.valid) throw new AppError(reasonValidation.error, 400);
+  const cleanReason = reasonValidation.sanitized;
   if (!user || user.role !== 'SUPERADMIN') throw new AppError('Only SUPERADMIN may revoke a legacy QR printer alias.', 403);
   return prisma.$transaction(async (tx) => {
     const qrs = await tx.$queryRawUnsafe('SELECT id, status FROM "PrinterQr" WHERE id = $1 FOR UPDATE', qrId);
@@ -77,7 +82,7 @@ const revokeLegacyQrBinding = async ({ prisma, qrId, reason, user }) => {
     const binding = rows[0];
     if (binding.status === 'REVOKED') return { id: binding.id, printerQrId: qrId, status: 'REVOKED', alreadyRevoked: true };
     if (binding.status !== 'ACTIVE') throw new AppError('Only an ACTIVE legacy QR binding can be revoked.', 409);
-    await tx.$executeRawUnsafe('UPDATE "LegacyPrinterQrBinding" SET status = $1, "revokedAt" = NOW(), "revokedBy" = $2, "revokedReason" = $3, "updatedAt" = NOW() WHERE id = $4', 'REVOKED', user.id || user.email, reason.trim(), binding.id);
+    await tx.$executeRawUnsafe('UPDATE "LegacyPrinterQrBinding" SET status = $1, "revokedAt" = NOW(), "revokedBy" = $2, "revokedReason" = $3, "updatedAt" = NOW() WHERE id = $4', 'REVOKED', user.id || user.email, cleanReason, binding.id);
     return { id: binding.id, printerQrId: qrId, printerDeviceId: binding.printerDeviceId, status: 'REVOKED' };
   }, { maxWait: 10000, timeout: 10000 });
 };

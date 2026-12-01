@@ -418,15 +418,16 @@ router.post('/reconcile-job', restrictTo('SUPERADMIN', 'FRANCHISEE'), async (req
       });
     }
 
-    // Validate operator reason: minimum 10 non-whitespace characters, max 500
-    const rawReason = reason || evidence;
-    const operatorReason = typeof rawReason === 'string' ? rawReason.trim() : '';
-    if (operatorReason.length < 10) {
+    // Validate non-whitespace characters with the shared UP-04 helper.
+    const { validateOperatorReason } = require('../../utils/stateMachine');
+    const reasonValidation = validateOperatorReason(reason || evidence);
+    if (!reasonValidation.valid) {
       return res.status(400).json({
         success: false,
-        error: 'An operator reason of at least 10 non-whitespace characters is required.'
+        error: reasonValidation.error
       });
     }
+    const operatorReason = reasonValidation.sanitized;
     if (operatorReason.length > 500) {
       return res.status(400).json({
         success: false,

@@ -20,6 +20,7 @@ describe('legacy QR alias revocation lifecycle', () => {
   test('rejects non-SUPERADMIN, short reason and missing binding', async () => {
     await expect(revokeLegacyQrBinding({ prisma: { $transaction: jest.fn() }, qrId: 'q1', reason: 'valid reason text', user: { role: 'ADMIN' } })).rejects.toThrow(/SUPERADMIN/);
     await expect(revokeLegacyQrBinding({ prisma: prismaFor(makeTx({ id: 'b1', status: 'ACTIVE' })), qrId: 'q1', reason: 'short', user })).rejects.toThrow(/10 non-whitespace/);
+    await expect(revokeLegacyQrBinding({ prisma: prismaFor(makeTx({ id: 'b1', status: 'ACTIVE' })), qrId: 'q1', reason: 'a        b', user })).rejects.toThrow(/10 non-whitespace/);
     await expect(revokeLegacyQrBinding({ prisma: prismaFor(makeTx(null)), qrId: 'q1', reason: 'valid reason text', user })).rejects.toThrow(/binding not found/);
   });
   test('revoked binding is a terminal tombstone and cannot be approved again', async () => {

@@ -41,8 +41,10 @@ describe('legacy QR binding approval transaction (mock-only)', () => {
     await expect(approveLegacyQrBinding({ prisma, qrId: 'q1', printerDeviceId: 'd1', reason: 'Bind counter QR to Epson', user: { role: 'FRANCHISEE' } })).rejects.toThrow(/SUPERADMIN/);
     expect(prisma.$transaction).not.toHaveBeenCalled();
   });
-  test('rejects short reason', async () => {
-    await expect(approveLegacyQrBinding({ prisma: prismaFor(makeTx({ qr, device })), qrId: 'q1', printerDeviceId: 'd1', reason: 'short', user })).rejects.toThrow(/10 non-whitespace/);
+  test('rejects short and whitespace-padded reasons with fewer than 10 non-whitespace characters', async () => {
+    const prisma = prismaFor(makeTx({ qr, device }));
+    await expect(approveLegacyQrBinding({ prisma, qrId: 'q1', printerDeviceId: 'd1', reason: 'short', user })).rejects.toThrow(/10 non-whitespace/);
+    await expect(approveLegacyQrBinding({ prisma, qrId: 'q1', printerDeviceId: 'd1', reason: 'a        b', user })).rejects.toThrow(/10 non-whitespace/);
   });
   test('rejects cross-machine or unapproved target', async () => {
     await expect(approveLegacyQrBinding({ prisma: prismaFor(makeTx({ qr, device: { ...device, machineId: 'm2' } })), qrId: 'q1', printerDeviceId: 'd1', reason: 'Bind counter QR to Epson', user })).rejects.toThrow(/same machine/);

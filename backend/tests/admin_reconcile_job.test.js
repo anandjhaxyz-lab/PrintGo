@@ -174,7 +174,7 @@ describe('Admin Reconcile Job Security, Validation & Multi-Tenancy (Findings 2 &
 
       expect(res.status).toBe(400);
       expect(res.body.success).toBe(false);
-      expect(res.body.error).toMatch(/operator reason of at least 10 non-whitespace characters is required/i);
+      expect(res.body.error).toMatch(/at least 10 non-whitespace characters/i);
     });
 
     test('6. Rejects whitespace-only or <10 character reason with 400 Bad Request', async () => {
@@ -188,10 +188,26 @@ describe('Admin Reconcile Job Security, Validation & Multi-Tenancy (Findings 2 &
 
       expect(res.status).toBe(400);
       expect(res.body.success).toBe(false);
-      expect(res.body.error).toMatch(/operator reason of at least 10 non-whitespace characters is required/i);
+      expect(res.body.error).toMatch(/at least 10 non-whitespace characters/i);
     });
 
-    test('7. Rejects reason exceeding 500 characters with 400 Bad Request', async () => {
+    test('7. Rejects a 10-character reason containing only 2 non-whitespace characters', async () => {
+      const res = await request(app)
+        .post('/api/admin/reconcile-job')
+        .send({
+          shortId: 'PJ-100',
+          outcome: 'FAILED',
+          reason: 'a        b'
+        });
+
+      expect(res.status).toBe(400);
+      expect(res.body.success).toBe(false);
+      expect(res.body.error).toMatch(/at least 10 non-whitespace characters/i);
+      expect(mockPrisma.printJob.findUnique).not.toHaveBeenCalled();
+      expect(mockJobsService.resolveAmbiguousJob).not.toHaveBeenCalled();
+    });
+
+    test('8. Rejects reason exceeding 500 characters with 400 Bad Request', async () => {
       const longReason = 'a'.repeat(501);
       const res = await request(app)
         .post('/api/admin/reconcile-job')

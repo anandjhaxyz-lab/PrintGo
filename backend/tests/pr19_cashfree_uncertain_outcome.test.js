@@ -183,6 +183,9 @@ describe('PR #19 Safety Followup: Cashfree Refund Uncertain-Outcome & Idempotenc
     cashfreeGateway.getRefundDetails.mockResolvedValueOnce({
       success: true,
       status: 'SUCCESS',
+      refundId: 'ref_original_dup_456',
+      orderId: 'order_cf_001',
+      amount: 100.0,
       cfRefundId: 'cf_ref_reconciled_456',
       rawResponse: { refund_status: 'SUCCESS' }
     });
@@ -197,6 +200,80 @@ describe('PR #19 Safety Followup: Cashfree Refund Uncertain-Outcome & Idempotenc
     expect(cashfreeGateway.getRefundDetails).toHaveBeenCalledWith('order_cf_001', 'ref_original_dup_456');
     expect(result.status).toBe('SUCCESS');
     expect(result.cfRefundId).toBe('cf_ref_reconciled_456');
+  });
+
+  test('2a. Duplicate refund is not marked successful when the provider amount or identity differs', async () => {
+    prisma.refund.findUnique.mockResolvedValueOnce(null);
+    prisma.payment.findUnique.mockResolvedValueOnce(basePayment);
+
+    const initialRefundRecord = {
+      id: 'ref-dup-mismatch-1',
+      idempotencyKey: 'idemp_dup_amount_mismatch',
+      paymentId,
+      gatewayRefundId: 'ref_dup_amount_mismatch',
+      amount: 100.0,
+      status: 'PROCESSING',
+      retryEligible: false
+    };
+
+    const txMock = {
+      $executeRawUnsafe: jest.fn().mockResolvedValue(1),
+      refund: {
+        findUnique: jest.fn().mockResolvedValueOnce(null),
+        findMany: jest.fn().mockResolvedValue([]),
+        create: jest.fn().mockResolvedValueOnce(initialRefundRecord),
+        update: jest.fn().mockImplementation(({ where, data }) => ({
+          ...initialRefundRecord,
+          ...data,
+          id: where.id
+        }))
+      },
+      payment: {
+        update: jest.fn().mockResolvedValue(basePayment)
+      },
+      transaction: {
+        create: jest.fn().mockResolvedValue({ id: 'tx-dup-mismatch' })
+      },
+      reconciliationRecord: {
+        create: jest.fn().mockResolvedValue({ id: 'rec-dup-mismatch' })
+      }
+    };
+    prisma.$transaction.mockImplementation(async (cb) => cb(txMock));
+
+    cashfreeGateway.createRefund.mockResolvedValueOnce({
+      success: false,
+      isDuplicate: true,
+      statusCode: 409,
+      error: 'refund_already_exists'
+    });
+    cashfreeGateway.getRefundDetails.mockResolvedValueOnce({
+      success: true,
+      status: 'SUCCESS',
+      refundId: 'ref_dup_amount_mismatch',
+      orderId: 'order_cf_001',
+      amount: 99.0,
+      cfRefundId: 'cf_ref_wrong_amount',
+      rawResponse: { refund_status: 'SUCCESS', refund_amount: 99.0 }
+    });
+
+    const result = await refundService.createRefund({
+      paymentId,
+      amount: 100.0,
+      idempotencyKey: 'idemp_dup_amount_mismatch'
+    });
+
+    expect(result.status).toBe('PROCESSING');
+    expect(result.retryEligible).toBe(false);
+    expect(txMock.payment.update).not.toHaveBeenCalled();
+    expect(txMock.reconciliationRecord.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        discrepancyType: 'DUPLICATE_REFUND_REPORTED'
+      })
+    }));
+    expect(cashfreeGateway.getRefundDetails).toHaveBeenCalledWith(
+      'order_cf_001',
+      'ref_dup_amount_mismatch'
+    );
   });
 
   // Scenario 3: HTTP 500 after possible provider execution remains PROCESSING
@@ -437,6 +514,29 @@ describe('PR #19 Safety Followup: Cashfree Refund Uncertain-Outcome & Idempotenc
 
     expect(result1.status).toBe('PROCESSING');
     expect(result2.status).toBe('PROCESSING');
+    expect(cashfreeGateway.createRefund).not.toHaveBeenCalled();
+  });
+
+  test('7a. Existing idempotency key cannot be replayed with a changed refund amount', async () => {
+    const inFlightRefund = {
+      id: 'ref-inflight-amount-1',
+      idempotencyKey: 'idemp_amount_change',
+      paymentId,
+      status: 'PROCESSING',
+      amount: 100.0,
+      gatewayRefundId: 'ref_amount_change_001',
+      payment: basePayment
+    };
+    prisma.refund.findUnique.mockResolvedValueOnce(inFlightRefund);
+
+    await expect(refundService.createRefund({
+      paymentId,
+      amount: 50.0,
+      idempotencyKey: 'idemp_amount_change'
+    })).rejects.toThrow(/different refund amount/i);
+
+    expect(prisma.payment.findUnique).not.toHaveBeenCalled();
+    expect(prisma.$transaction).not.toHaveBeenCalled();
     expect(cashfreeGateway.createRefund).not.toHaveBeenCalled();
   });
 

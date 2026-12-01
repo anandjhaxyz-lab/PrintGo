@@ -100,12 +100,13 @@ const mockPrisma = {
   payment: {
     findUnique: jest.fn(async ({ where }) => {
       const p = mockPayments.get(where.id);
-      return p ? { ...p } : null;
+      return p ? { status: 'SUCCESS', ...p } : null;
     }),
     updateMany: jest.fn(async ({ where, data }) => {
       const p = mockPayments.get(where.id);
       if (!p) return { count: 0 };
 
+      if (where.status && (p.status || 'SUCCESS') !== where.status) return { count: 0 };
       if (where.legacyAttemptsUnknown === false && p.legacyAttemptsUnknown) return { count: 0 };
       if (where.authorizedPrintAttempts?.lt !== undefined && p.authorizedPrintAttempts >= where.authorizedPrintAttempts.lt) {
         return { count: 0 };
@@ -147,6 +148,7 @@ const mockPrisma = {
       return null;
     })
   },
+  $executeRawUnsafe: jest.fn(async () => 1),
   $transaction: jest.fn(async (callback) => {
     // Snapshot state for transaction rollback simulation
     const jobsSnapshot = new Map([...mockJobs.entries()].map(([k, v]) => [k, { ...v }]));
@@ -237,6 +239,74 @@ describe('UP-02: Transaction-Wide Maximum Attempts Enforcement (Max 3 Total Atte
     expect(mockActivityLogs.length).toBe(1);
     expect(mockActivityLogs[0].action).toBe('PRINT_ATTEMPT_DISPATCHED');
     expect(JSON.parse(mockActivityLogs[0].details).attempt).toBe(1);
+  });
+
+  test('1a. Normal dispatch shares the refund advisory lock and blocks active refunds', async () => {
+    const shortId = 'job-refund-race-01';
+    const paymentId = 'pay-refund-race-01';
+    mockPayments.set(paymentId, {
+      id: paymentId,
+      status: 'SUCCESS',
+      authorizedPrintAttempts: 0,
+      legacyAttemptsUnknown: false
+    });
+    mockRefunds.set('refund-race-01', {
+      id: 'refund-race-01',
+      paymentId,
+      status: 'PROCESSING'
+    });
+    mockJobs.set(shortId, {
+      id: 'uuid-refund-race-01',
+      shortId,
+      status: 'WAITING',
+      paymentId,
+      printAttempts: 0,
+      legacyAttemptsUnknown: false,
+      cost: 10,
+      machineId: 'm-01',
+      document: { filename: 'doc.pdf', originalName: 'doc.pdf' }
+    });
+
+    const result = await queueService.processJob(shortId);
+
+    expect(result.success).toBe(false);
+    expect(result.code).toBe('PAYMENT_ALREADY_REFUNDED');
+    expect(mockPrisma.$executeRawUnsafe).toHaveBeenCalledWith(
+      expect.stringContaining(`payment_refund_${paymentId}`)
+    );
+    expect(mockPayments.get(paymentId).authorizedPrintAttempts).toBe(0);
+    expect(mockJobs.get(shortId).status).toBe('WAITING');
+    expect(mockJobs.get(shortId).printAttempts).toBe(0);
+  });
+
+  test('1b. Normal dispatch refuses a payment that is no longer SUCCESS', async () => {
+    const shortId = 'job-payment-pending-01';
+    const paymentId = 'pay-payment-pending-01';
+    mockPayments.set(paymentId, {
+      id: paymentId,
+      status: 'PENDING',
+      authorizedPrintAttempts: 0,
+      legacyAttemptsUnknown: false
+    });
+    mockJobs.set(shortId, {
+      id: 'uuid-payment-pending-01',
+      shortId,
+      status: 'WAITING',
+      paymentId,
+      printAttempts: 0,
+      legacyAttemptsUnknown: false,
+      cost: 10,
+      machineId: 'm-01',
+      document: { filename: 'doc.pdf', originalName: 'doc.pdf' }
+    });
+
+    const result = await queueService.processJob(shortId);
+
+    expect(result.success).toBe(false);
+    expect(result.code).toBe('PAYMENT_NOT_CONFIRMED');
+    expect(mockPrisma.$executeRawUnsafe).toHaveBeenCalled();
+    expect(mockPayments.get(paymentId).authorizedPrintAttempts).toBe(0);
+    expect(mockJobs.get(shortId).status).toBe('WAITING');
   });
 
   test('2. Second authorized dispatch reserves attempt 2 after legitimate recovery', async () => {

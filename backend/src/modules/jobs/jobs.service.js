@@ -3,7 +3,7 @@ const crypto = require('crypto');
 const AppError = require('../../utils/AppError');
 const logger = require('../../utils/logger');
 const { DEFAULT_PAYMENT_MODE } = require('../../constants/paymentModes');
-const { isValidJobTransition, PRINT_JOB_TRANSITIONS } = require('../../utils/stateMachine');
+const { isValidJobTransition, PRINT_JOB_TRANSITIONS, validateOperatorReason } = require('../../utils/stateMachine');
 
 const generateShortId = () => crypto.randomBytes(4).toString('hex');
 
@@ -252,12 +252,12 @@ const resolveAmbiguousJob = async (shortId, data = {}, user = null) => {
     throw new AppError('Access denied: Job belongs to another company.', 403);
   }
 
-  // Validate operator reason: minimum 10 non-whitespace characters, max 500
-  const rawReason = data.reason || data.evidence;
-  const operatorReason = typeof rawReason === 'string' ? rawReason.trim() : '';
-  if (operatorReason.length < 10) {
-    throw new AppError('An operator reason of at least 10 non-whitespace characters is required to resolve a PRINTING job.', 400);
+  // Validate non-whitespace characters with the shared UP-04 helper.
+  const reasonValidation = validateOperatorReason(data.reason || data.evidence);
+  if (!reasonValidation.valid) {
+    throw new AppError(reasonValidation.error, 400);
   }
+  const operatorReason = reasonValidation.sanitized;
   if (operatorReason.length > 500) {
     throw new AppError('Operator reason cannot exceed 500 characters.', 400);
   }
