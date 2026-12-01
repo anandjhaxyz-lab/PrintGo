@@ -104,3 +104,29 @@ describe('live kiosk telemetry from per-printer status events', () => {
     }, new Date('2026-12-02T00:00:05.000Z'))).toBe(previous);
   });
 });
+
+
+describe('duplicate-safe legacy telemetry compatibility broadcast', () => {
+  it('does not append the same device sample twice when both socket event names arrive', () => {
+    const now = new Date('2026-12-02T00:00:05.000Z');
+    const sample = {
+      printerName: 'Epson L6460',
+      lastTelemetryAt: '2026-12-02T00:00:04.000Z',
+      telemetry: {
+        memoryUsage: '42.50%',
+        uptime: '12345s',
+        platform: 'win32',
+        arch: 'x64'
+      }
+    };
+
+    const fromDeviceEvent = appendPrinterDeviceTelemetryHistory([], {
+      printerDeviceId: 'device-a',
+      ...sample
+    }, now);
+    const fromCompatibilityEvent = appendPrinterDeviceTelemetryHistory(fromDeviceEvent, sample, now);
+
+    expect(fromDeviceEvent).toHaveLength(1);
+    expect(fromCompatibilityEvent).toBe(fromDeviceEvent);
+  });
+});

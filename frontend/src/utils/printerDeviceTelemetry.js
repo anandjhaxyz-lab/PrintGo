@@ -25,7 +25,7 @@ export const appendPrinterDeviceTelemetryHistory = (previousHistory, payload, no
   if (!Number.isFinite(incomingTimestamp)) return history;
 
   const latestTimestamp = Date.parse(history[history.length - 1]?.lastTelemetryAt || '');
-  if (Number.isFinite(latestTimestamp) && incomingTimestamp < latestTimestamp) return history;
+  if (Number.isFinite(latestTimestamp) && incomingTimestamp <= latestTimestamp) return history;
 
   const memoryUsage = Number.parseFloat(String(telemetry.memoryUsage ?? ''));
   const point = {
