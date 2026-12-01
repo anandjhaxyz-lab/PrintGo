@@ -2,7 +2,7 @@
 
 This is the safety follow-up for [PR #19](https://github.com/anandjhaxyz-lab/PrintGo/pull/19), targeting branch fix/multi-printer-release-blockers.
 
-**Current verified remote PR snapshot (2026-12-01):** PR #20 is open, draft and unmerged. The current remote head is `deb6267a84ca7a26bae79dc9c57e834e28c64621`; the base head is `811f24f252039698bed521d47b62511a9dd527cc`. The PR has 25 commits and 56 changed files (verified against the current remote base/head). No formal reviews or review threads are recorded. GitHub Actions run #359 completed successfully on this exact head, with all three jobs passing. The PR remains a draft.
+**Latest verified code-bearing PR snapshot (2026-12-01):** PR #20 is open, draft and unmerged. The last fully CI-verified code-bearing head is `8f646723f53bf509b6dc5e6f55e7cdf4140c296b`, based on `811f24f252039698bed521d47b62511a9dd527cc`; that snapshot contained 26 commits and 56 changed files. GitHub Actions run #360 passed all three jobs on that exact head. Subsequent branch updates in this section are documentation-only; no application source or migration SQL changed. No formal reviews or review threads are recorded. The PR remains a draft.
 
 ## Summary
 
@@ -81,7 +81,7 @@ The Legacy QR migration names above (items 4 and 5) are already present in Rende
 
 ## Verification
 
-- GitHub Actions run #46696392196 (#359) for head `deb6267a84ca7a26bae79dc9c57e834e28c64621`: **passed**, with all three jobs successful on the current commit.
+- GitHub Actions run #46696952736 (#360) for head `8f646723f53bf509b6dc5e6f55e7cdf4140c296b`: **passed**, with all three jobs successful on the current commit.
   - Printer Agent Fleet & Journal Tests: PASS
   - Frontend Tests (38) and Production Build: PASS
   - Backend Tests & PostgreSQL Integration: PASS, including migration-chain verification, UP-02 PostgreSQL transaction-wide concurrency, refund concurrency, QR integration, and queue failure/recovery suites
