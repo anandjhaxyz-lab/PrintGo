@@ -3,6 +3,11 @@ const { connection } = require('./redisClient');
 const prisma = require('../utils/prisma');
 const { isValidJobTransition } = require('../utils/stateMachine');
 
+const isCashAtCounterPayment = (job) =>
+  String(job?.payment?.paymentMethod || '').toLowerCase() === 'cash' ||
+  String(job?.payment?.gatewayOrderId || '').toLowerCase().startsWith('cash_order_') ||
+  job?.paymentMode === 'CASH_AT_COUNTER';
+
 /**
  * A queue item must never disappear while leaving a paid device-bound job in
  * WAITING. If authorization fails before Agent dispatch, terminally fail the
@@ -65,70 +70,105 @@ const failBlockedDeviceDispatch = async (job, expectedStatus, code, reason) => {
   }
 
   if (job.paymentId && job.payment?.status === 'SUCCESS') {
-    try {
-      const paymentsService = require('../modules/payments/payments.service');
-      await paymentsService.refundPayment(
-        job.shortId,
-        null,
-        `Automatic refund: physical printer dispatch was blocked (${code}). ${reason}`,
-        {
-          initiatedBy: 'SYSTEM',
-          preserveJobStatus: true,
-          idempotencyKey: `device_dispatch_blocked_${job.id}_${job.paymentId}`
-        }
-      );
-    } catch (refundError) {
-      console.error(`Job ${job.shortId}: automatic refund failed after dispatch refusal:`, refundError.message);
+    if (isCashAtCounterPayment(job)) {
+      // Cash-at-counter means funds were collected physically. Do not invoke
+      // Cashfree or create a retryable gateway Refund row; require human cash settlement.
       try {
-        const idempotencyKey = `device_dispatch_blocked_${job.id}_${job.paymentId}`;
-        const existingFailed = await prisma.refund.findFirst({
+        const existingCashReview = await prisma.reconciliationRecord.findFirst({
           where: {
-            OR: [
-              { idempotencyKey },
-              { paymentId: job.paymentId, printJobId: job.id }
-            ]
+            paymentId: job.paymentId,
+            printJobId: job.id,
+            discrepancyType: 'CASH_REFUND_REQUIRES_MANUAL_SETTLEMENT',
+            resolved: false
           }
         });
-        let failedRefundId = existingFailed?.id;
-        if (!existingFailed) {
-          const refundRecord = await prisma.refund.create({
+        if (!existingCashReview) {
+          await prisma.reconciliationRecord.create({
             data: {
-              idempotencyKey,
               paymentId: job.paymentId,
               printJobId: job.id,
-              gatewayRefundId: `ref_blocked_${job.shortId}_${Date.now()}`,
-              amount: job.payment?.amount || 0,
-              currency: job.payment?.currency || 'INR',
-              reason: `Automatic refund failed after physical printer dispatch blocked (${code}): ${reason}`,
-              status: 'FAILED',
-              failureReason: refundError.message,
-              retryEligible: true,
-              initiatedBy: 'SYSTEM'
+              status: 'MANUAL_REVIEW_REQUIRED',
+              discrepancyType: 'CASH_REFUND_REQUIRES_MANUAL_SETTLEMENT',
+              details: JSON.stringify({
+                code,
+                reason,
+                amount: job.payment.amount,
+                paymentMethod: job.payment.paymentMethod,
+                paymentMode: job.paymentMode || null,
+                jobShortId: job.shortId,
+                message: 'Cash was collected at the counter. Verify whether the customer has received a physical cash return; do not issue a Cashfree refund.'
+              })
             }
           });
-          failedRefundId = refundRecord.id;
         }
-        await prisma.reconciliationRecord.create({
-          data: {
-            paymentId: job.paymentId,
-            refundId: failedRefundId || null,
-            printJobId: job.id,
-            status: 'PENDING_RECONCILIATION',
-            discrepancyType: 'FAILED_AUTOMATIC_REFUND',
-            details: JSON.stringify({
-              code,
-              reason,
-              error: refundError.message,
-              jobShortId: job.shortId
-            })
+      } catch (reviewError) {
+        console.error('Job ' + job.shortId + ': could not record manual cash settlement review:', reviewError.message);
+      }
+    } else {
+      try {
+        const paymentsService = require('../modules/payments/payments.service');
+        await paymentsService.refundPayment(
+          job.shortId,
+          null,
+          'Automatic refund: physical printer dispatch was blocked (' + code + '). ' + reason,
+          {
+            initiatedBy: 'SYSTEM',
+            preserveJobStatus: true,
+            idempotencyKey: 'device_dispatch_blocked_' + job.id + '_' + job.paymentId
           }
-        }).catch(() => {});
-      } catch (recordError) {
-        console.error(`Failed to record persistent refund failure for job ${job.shortId}:`, recordError.message);
+        );
+      } catch (refundError) {
+        console.error('Job ' + job.shortId + ': automatic refund failed after dispatch refusal:', refundError.message);
+        try {
+          const idempotencyKey = 'device_dispatch_blocked_' + job.id + '_' + job.paymentId;
+          const existingFailed = await prisma.refund.findFirst({
+            where: {
+              OR: [
+                { idempotencyKey },
+                { paymentId: job.paymentId, printJobId: job.id }
+              ]
+            }
+          });
+          let failedRefundId = existingFailed?.id;
+          if (!existingFailed) {
+            const refundRecord = await prisma.refund.create({
+              data: {
+                idempotencyKey,
+                paymentId: job.paymentId,
+                printJobId: job.id,
+                gatewayRefundId: 'ref_blocked_' + job.shortId + '_' + Date.now(),
+                amount: job.payment?.amount || 0,
+                currency: job.payment?.currency || 'INR',
+                reason: 'Automatic refund failed after physical printer dispatch blocked (' + code + '): ' + reason,
+                status: 'FAILED',
+                failureReason: refundError.message,
+                retryEligible: true,
+                initiatedBy: 'SYSTEM'
+              }
+            });
+            failedRefundId = refundRecord.id;
+          }
+          await prisma.reconciliationRecord.create({
+            data: {
+              paymentId: job.paymentId,
+              refundId: failedRefundId || null,
+              printJobId: job.id,
+              status: 'PENDING_RECONCILIATION',
+              discrepancyType: 'FAILED_AUTOMATIC_REFUND',
+              details: JSON.stringify({
+                code,
+                reason,
+                error: refundError.message,
+                jobShortId: job.shortId
+              })
+            }
+          }).catch(() => {});
+        } catch (recordError) {
+          console.error('Failed to record persistent refund failure for job ' + job.shortId + ':', recordError.message);
+        }
       }
     }
   }
-
   console.warn(`Job ${job.shortId} was marked ${terminalStatus} because device dispatch was refused [${code}].`);
   return true;
 };
@@ -624,47 +664,94 @@ const cleanupAbandonedJobs = async (options = {}) => {
   return summary;
 };
 
-// Cleanup abandoned jobs and stuck PRINTING jobs every 15 minutes
+/**
+ * Stale PRINTING jobs have an uncertain physical outcome. Time elapsed is not
+ * proof that nothing printed. Preserve PRINTING (and its dispatch lockout) and
+ * create one durable operator-review record instead of auto-failing/refunding.
+ */
+const flagStuckJobsForOperatorReview = async (options = {}) => {
+  const db = options.prismaClient || prisma;
+  const now = options.now instanceof Date ? options.now : new Date();
+  const staleMs = Number.isFinite(options.staleMs) ? options.staleMs : 15 * 60 * 1000;
+  const cutoff = new Date(now.getTime() - staleMs);
+  const discrepancyType = 'STUCK_PRINT_JOB_REQUIRES_OPERATOR_REVIEW';
+
+  const jobs = (await db.printJob.findMany({
+    where: {
+      status: 'PRINTING',
+      updatedAt: { lt: cutoff }
+    },
+    include: {
+      payment: true
+    }
+  })) || [];
+
+  const summary = {
+    scannedCount: jobs.length,
+    createdCount: 0,
+    alreadyOpenCount: 0,
+    failedCount: 0,
+    errors: []
+  };
+
+  for (const job of jobs) {
+    try {
+      const existing = await db.reconciliationRecord.findFirst({
+        where: {
+          printJobId: job.id,
+          discrepancyType,
+          resolved: false
+        }
+      });
+
+      if (existing) {
+        summary.alreadyOpenCount++;
+        continue;
+      }
+
+      await db.reconciliationRecord.create({
+        data: {
+          paymentId: job.paymentId || null,
+          printJobId: job.id,
+          status: 'MANUAL_REVIEW_REQUIRED',
+          discrepancyType,
+          details: JSON.stringify({
+            jobShortId: job.shortId,
+            priorStatus: 'PRINTING',
+            paymentMethod: job.payment?.paymentMethod || null,
+            paymentMode: job.paymentMode || null,
+            gatewayOrderId: job.payment?.gatewayOrderId || null,
+            message: 'Job exceeded the stale-print threshold. Physical outcome remains uncertain. Do not auto-transition to FAILED or initiate a refund; inspect the printer output and resolve through the authorized operator workflow.'
+          })
+        }
+      });
+      summary.createdCount++;
+    } catch (error) {
+      summary.failedCount++;
+      summary.errors.push({ jobId: job.id, shortId: job.shortId, error: error.message });
+      console.error('Could not flag stale print job ' + job.shortId + ' for operator review:', error.message);
+    }
+  }
+
+  return summary;
+};
+// Cleanup abandoned jobs and flag stale PRINTING jobs for operator review every 15 minutes
 const cleanupTimer = setInterval(async () => {
   try {
     const oneHourAgo = new Date(Date.now() - ABANDONED_JOB_TTL_MS);
-    const fifteenMinsAgo = new Date(Date.now() - 15 * 60000);
     const { deleteFile } = require('../utils/storage');
 
     // 1. Delete genuinely abandoned unlinked PENDING_PAYMENT jobs safely
     await cleanupAbandonedJobs({ deleteFileFn: deleteFile });
 
-    // 2. P3-004: Fail and refund stuck PRINTING jobs (Agent crash recovery)
-    const stuckJobs = await prisma.printJob.findMany({
-      where: {
-        status: 'PRINTING',
-        updatedAt: { lt: fifteenMinsAgo }
-      }
+    // 2. Keep stale PRINTING jobs locked and send them to operator review.
+    const stuckReview = await flagStuckJobsForOperatorReview({
+      now: new Date(),
+      staleMs: 15 * 60 * 1000
     });
-
-    for (const job of stuckJobs) {
-      console.error(`⚠️  Job ${job.shortId} stuck in PRINTING for >15 mins. Marking FAILED.`);
-      await prisma.printJob.update({
-        where: { id: job.id },
-        data: { status: 'FAILED' }
-      });
-
-      if (job.paymentId) {
-        try {
-          console.log(`Initiating automated recovery refund via refund.service for stuck job ${job.shortId}...`);
-          const refundService = require('./refund.service');
-          await refundService.createRefund({
-            paymentId: job.paymentId,
-            reason: 'Automated crash recovery refund: print job stuck in PRINTING for >15 minutes',
-            idempotencyKey: `auto_recovery_${job.id}_${job.paymentId}`,
-            initiatedBy: 'SYSTEM'
-          });
-        } catch (refundErr) {
-          console.error(`Automated refund failed/skipped for stuck job ${job.shortId}:`, refundErr.message);
-        }
-      }
+    if (stuckReview.createdCount > 0 || stuckReview.failedCount > 0) {
+      console.warn('[PRINT_RECOVERY] Stale jobs require physical/operator review:', stuckReview);
     }
-
     // 3. Delete files for COMPLETED, FAILED, and REFUNDED jobs older than 1 hour
     await cleanupExpiredJobFiles({ deleteFileFn: deleteFile });
   } catch (error) {
@@ -772,6 +859,7 @@ module.exports = {
   initWorker,
   cleanupAbandonedJobs,
   cleanupExpiredJobFiles,
+  flagStuckJobsForOperatorReview,
   buildAbandonedJobWhere,
   hasProtectedJobReferences,
   getQueueHealth,
