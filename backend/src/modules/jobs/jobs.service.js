@@ -3,7 +3,7 @@ const crypto = require('crypto');
 const AppError = require('../../utils/AppError');
 const logger = require('../../utils/logger');
 const { DEFAULT_PAYMENT_MODE } = require('../../constants/paymentModes');
-const { isValidJobTransition, PRINT_JOB_TRANSITIONS } = require('../../utils/stateMachine');
+const { isValidJobTransition, PRINT_JOB_TRANSITIONS, validateOperatorReason } = require('../../utils/stateMachine');
 
 const generateShortId = () => crypto.randomBytes(4).toString('hex');
 
@@ -252,12 +252,12 @@ const resolveAmbiguousJob = async (shortId, data = {}, user = null) => {
     throw new AppError('Access denied: Job belongs to another company.', 403);
   }
 
-  // Validate operator reason: minimum 10 non-whitespace characters, max 500
-  const rawReason = data.reason || data.evidence;
-  const operatorReason = typeof rawReason === 'string' ? rawReason.trim() : '';
-  if (operatorReason.length < 10) {
-    throw new AppError('An operator reason of at least 10 non-whitespace characters is required to resolve a PRINTING job.', 400);
+  // Validate non-whitespace characters with the shared UP-04 helper.
+  const reasonValidation = validateOperatorReason(data.reason || data.evidence);
+  if (!reasonValidation.valid) {
+    throw new AppError(reasonValidation.error, 400);
   }
+  const operatorReason = reasonValidation.sanitized;
   if (operatorReason.length > 500) {
     throw new AppError('Operator reason cannot exceed 500 characters.', 400);
   }
@@ -361,7 +361,7 @@ const resolveAmbiguousJob = async (shortId, data = {}, user = null) => {
 
     logger.info(`Job ${shortId} resolved from PRINTING to ${outcome} by ${user?.role || 'UNKNOWN'} (${user?.id || 'SYSTEM'})`);
     return updatedJob;
-  });
+  }, { maxWait: 10000, timeout: 15000 });
 };
 
 const updateJobStatus = async (shortId, status, user = null, options = {}) => {
@@ -374,7 +374,7 @@ const updateJobStatus = async (shortId, status, user = null, options = {}) => {
   }
 
   // 1. Enforce State Machine Transitions
-  if (!isValidJobTransition(currentJob.status, status)) {
+  if (!isValidJobTransition(currentJob.status, status, options)) {
     const allowed = PRINT_JOB_TRANSITIONS[currentJob.status] || [];
     throw new AppError(
       `Invalid status transition from "${currentJob.status}" to "${status}". Allowed transitions: [${allowed.join(', ')}]`,
@@ -392,6 +392,13 @@ const updateJobStatus = async (shortId, status, user = null, options = {}) => {
       spoolerEmptyOnly: options.spoolerEmptyOnly,
       ipAddress: options.ipAddress
     }, user);
+  }
+
+  // FAILED -> WAITING retries must use POST /api/admin/dispatch-job.
+  // That route owns the payment/refund advisory lock, attempt reservation,
+  // retry marker, and mandatory audit records. Do not create a second path here.
+  if (currentJob.status === 'FAILED' && status === 'WAITING') {
+    throw new AppError('Authorized retries must use the admin dispatch workflow.', 409);
   }
 
   // 3. For other valid transitions (e.g. PENDING_PAYMENT -> WAITING, WAITING -> CANCELLED, FAILED -> CANCELLED)

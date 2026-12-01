@@ -107,13 +107,17 @@ class MockSocket {
 
 const JobJournal = require('../../printer-agent/src/journal');
 
-async function setupFixtures() {
-  await prisma.printHistory.deleteMany({});
+async function cleanupFixtures() {
+  // Delete only this suite's jobs; PrintHistory is removed by the PrintJob cascade.
   await prisma.printJob.deleteMany({ where: { shortId: { startsWith: 'qfi_' } } });
   await prisma.payment.deleteMany({ where: { gatewayOrderId: { startsWith: 'pay_qfi_' } } });
   await prisma.machine.deleteMany({ where: { id: { startsWith: 'mach_qfi_' } } });
   await prisma.company.deleteMany({ where: { id: { startsWith: 'comp_qfi_' } } });
   await prisma.document.deleteMany({ where: { id: { startsWith: 'doc_qfi_' } } });
+}
+
+async function setupFixtures() {
+  await cleanupFixtures();
 
   const company = await prisma.company.create({
     data: {
@@ -364,9 +368,22 @@ async function runTests() {
 
     mockIo.clear();
 
+    const requestId = `rec_${socketA.machineId}_${Date.now()}_${crypto.randomUUID()}`;
+    socketA.activeReconciliation = {
+      requestId,
+      machineId: socketA.machineId,
+      jobIds: new Set([shortId]),
+      validatedCompletions: new Map(),
+      consumedJobs: new Set(),
+      createdAt: Date.now()
+    };
+    if (!socketA.pendingReconciliations) socketA.pendingReconciliations = new Map();
+    socketA.pendingReconciliations.set(requestId, socketA.activeReconciliation);
+
     // Agent reconnects and sends completion proof
     await socketA.trigger('print_physical_success', {
       jobId: shortId,
+      requestId,
       reconciled: true,
       wasSeenInQueue: true
     });
@@ -1393,12 +1410,14 @@ async function runTests() {
   console.log(`TEST RESULTS: ${passed} PASSED | ${failed} FAILED`);
   console.log('======================================================================\n');
 
+  await cleanupFixtures();
   await prisma.$disconnect();
   process.exit(failed > 0 ? 1 : 0);
 }
 
 runTests().catch(async (e) => {
   console.error('Fatal test error:', e);
+  await cleanupFixtures().catch((cleanupError) => console.error('Fixture cleanup failed:', cleanupError));
   await prisma.$disconnect();
   process.exit(1);
 });
