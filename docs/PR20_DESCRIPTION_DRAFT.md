@@ -2,7 +2,7 @@
 
 This is the safety follow-up for [PR #19](https://github.com/anandjhaxyz-lab/PrintGo/pull/19), targeting branch fix/multi-printer-release-blockers.
 
-**Current verified remote PR snapshot (2026-12-01):** PR #20 is open, draft, unmerged, and reported mergeable. The current head is `0e5494960c18b351553a32e04f8ac2931617a232`; the base head is `811f24f252039698bed521d47b62511a9dd527cc`. The PR has 22 commits and 54 changed files; no formal reviews or review threads are recorded. GitHub Actions run #356 completed successfully on this exact head, with all three jobs passing. The PR remains a draft.
+**Current verified remote PR snapshot (2026-12-01):** PR #20 is open, draft and unmerged. The current remote head is `6420a2f1ae8fc36e7d35f950f1aa243e264a9ae3`; the base head is `811f24f252039698bed521d47b62511a9dd527cc`. The PR has 23 commits and 55 changed files (verified against the current remote base/head). No formal reviews or review threads are recorded. GitHub Actions run #357 completed successfully on this exact head, with all three jobs passing. The PR remains a draft.
 
 ## Summary
 
@@ -70,12 +70,21 @@ The Legacy QR migration names above (items 4 and 5) are already present in Rende
 
 **No Staging or Production migration was executed by this PR.** Any pending migration requires separate review, backup verification, and explicit authorization.
 
+### Current Render Staging read-only recheck — 2026-12-01
+
+- Backend service `printgo-backend-staging` currently tracks `fix/staging-legacy-qr-revoke-guard`; latest live deploy observed is commit `fe8743a364dcf15d8be58832e7c68f0b0f90f1a1` (2026-11-29).
+- Auto-Deploy is OFF (`autoDeploy=no`, `autoDeployTrigger=off`). Maintenance Mode is currently OFF (`maintenanceMode.enabled=false`); this is not evidence that customer intake is paused. Pre-deploy remains `npx prisma migrate deploy`.
+- Render Postgres `printgo-db-staging` is available (PostgreSQL 18), database `printgo_staging`.
+- Read-only migration ledger contains 19 successful entries. Latest applied entry is `20261128000018_legacy_printer_qr_binding_restrict_delete_actions`. The two Legacy QR migrations already recorded in Staging are recognized; the candidate UP-02 migrations `20261120000016_add_up02_backfill_indexes`, `20261120000017_add_printjob_print_attempts`, and `20261121000018_add_printjob_reserved_for_retry` are not recorded and remain pending.
+- Staging contains 10 Payments, 10 PrintJobs and 11 PrintHistory rows; PrintJobs are 9 COMPLETED and 1 FAILED. Both UP-02 supporting indexes are absent. This is a small staging snapshot, not a Production-scale proxy.
+- This recheck was read-only. No service settings, database rows, schema, allowlists or deployments were changed.
+
 ## Verification
 
-- GitHub Actions run #46689348553 (#356) for head `0e5494960c18b351553a32e04f8ac2931617a232`: **passed**, with all three jobs successful on the current commit.
+- GitHub Actions run #46691323360 (#357) for head `6420a2f1ae8fc36e7d35f950f1aa243e264a9ae3`: **passed**, with all three jobs successful on the current commit.
   - Printer Agent Fleet & Journal Tests: PASS
   - Frontend Tests (38) and Production Build: PASS
-  - Backend Tests & PostgreSQL Integration: PASS, including the migration-chain fixture, UP-02 PostgreSQL transaction-wide concurrency, refund concurrency, QR integration, and queue recovery suites
+  - Backend Tests & PostgreSQL Integration: PASS, including the migration-chain fixture, UP-02 PostgreSQL transaction-wide concurrency, refund concurrency, QR integration, and queue failure/recovery suites
 - Corrected PostgreSQL recovery fixtures align with the atomic WAITING -> PRINTING attempt reservation behavior.
 - Cashfree gateway behavior was tested with mocks; no live gateway request is claimed here.
 - CI and software tests do not certify physical printer hardware behavior.

@@ -22,6 +22,19 @@ The Render Staging database was queried read-only. It contains 10 Payment rows, 
 
 Neither `PrintJob.paymentId` nor `PrintHistory.printJobId` supporting index was present in the Staging schema at the time of the audit. The hosted `printgo-production-restore-test` database rejected external read-only access because its IP allowlist is empty. No allowlist or networking setting was changed, and no Production database was queried.
 
+## Current Render Staging service and migration-ledger recheck — 2026-12-01
+
+A fresh read-only Render metadata and SQL recheck returned:
+
+- Backend service `printgo-backend-staging` tracks `fix/staging-legacy-qr-revoke-guard`; latest live deployment observed was `fe8743a364dcf15d8be58832e7c68f0b0f90f1a1` from 2026-11-29.
+- Auto-Deploy is OFF (`autoDeploy=no`, `autoDeployTrigger=off`); Maintenance Mode is OFF (`maintenanceMode.enabled=false`). The service still has `npx prisma migrate deploy` as its pre-deploy command.
+- Render Postgres `printgo-db-staging` is available, PostgreSQL 18, database `printgo_staging`.
+- `_prisma_migrations` contains 19 successful applied entries; latest applied entry is `20261128000018_legacy_printer_qr_binding_restrict_delete_actions`.
+- Both Legacy QR migrations are present in the applied ledger. The three UP-02 migrations `20261120000016_add_up02_backfill_indexes`, `20261120000017_add_printjob_print_attempts`, and `20261121000018_add_printjob_reserved_for_retry` are absent from the applied ledger and remain pending on this Staging database.
+- Current row counts remain 10 Payment, 10 PrintJob and 11 PrintHistory; PrintJobs are 9 COMPLETED and 1 FAILED. Both supporting UP-02 indexes are absent.
+
+This is a read-only recheck. Maintenance Mode being OFF means this snapshot does not establish that submissions are paused. No service setting, deployment, schema or row was changed. Production was not queried.
+
 ## Synthetic benchmark methodology
 
 Both runs used the named local disposable PostgreSQL 16.16 database `printgo_disposable_target` on loopback port 5433. Each benchmark created its own schema inside a transaction and rolled it back. The schema contained:
