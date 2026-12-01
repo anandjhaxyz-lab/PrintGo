@@ -508,19 +508,32 @@ async function handlePrinterDeviceTelemetry({ socket, io, prisma, logger, status
       // Live Kiosk Telemetry panel. Keep this payload free of printer health
       // fields so a single child device cannot overwrite parent fleet status.
       const kioskTelemetryPayload = {
+        machineId: socket.machineId,
+        printerDeviceId: device.id,
         printerName,
         telemetry,
         lastTelemetryAt: updatePayload.lastTelemetryAt
       };
+      io.to(`company_${companyId}`).emit('printer_kiosk_telemetry', kioskTelemetryPayload);
+      io.to('superadmins').emit('printer_kiosk_telemetry', kioskTelemetryPayload);
+      // Preserve the legacy event for older staging Admin clients.
       io.to(`company_${companyId}`).emit('printer_status_update', kioskTelemetryPayload);
       io.to('superadmins').emit('printer_status_update', kioskTelemetryPayload);
     } else {
       io.to('admins').emit('printer_device_status_update', updatePayload);
-      io.to('admins').emit('printer_status_update', {
+      io.to('superadmins').emit('printer_device_status_update', updatePayload);
+      const kioskTelemetryPayload = {
+        machineId: socket.machineId,
+        printerDeviceId: device.id,
         printerName,
         telemetry,
         lastTelemetryAt: updatePayload.lastTelemetryAt
-      });
+      };
+      io.to('admins').emit('printer_kiosk_telemetry', kioskTelemetryPayload);
+      io.to('superadmins').emit('printer_kiosk_telemetry', kioskTelemetryPayload);
+      // Preserve the legacy event for older staging Admin clients.
+      io.to('admins').emit('printer_status_update', kioskTelemetryPayload);
+      io.to('superadmins').emit('printer_status_update', kioskTelemetryPayload);
     }
 
     return { accepted: true, printerDeviceId: device.id, healthStatus };

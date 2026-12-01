@@ -351,6 +351,7 @@ describe('Printer Agent protocol — per-device telemetry isolation', () => {
       data: expect.objectContaining({ healthStatus: 'PAPER_OUT', lastTelemetryAt: expect.any(Date) })
     }));
     expect(io.to).toHaveBeenCalledWith('admins');
+    expect(io.to).toHaveBeenCalledWith('superadmins');
     expect(adminRoom.emit).toHaveBeenCalledWith('printer_device_status_update', expect.objectContaining({
       machineId: 'machine-a',
       printerDeviceId: 'device-a',
@@ -363,6 +364,20 @@ describe('Printer Agent protocol — per-device telemetry isolation', () => {
         platform: 'win32',
         arch: 'x64'
       }
+    }));
+    expect(adminRoom.emit).toHaveBeenCalledWith('printer_kiosk_telemetry', expect.objectContaining({
+      machineId: 'machine-a',
+      printerDeviceId: 'device-a',
+      printerName: 'Epson L6460',
+      telemetry: {
+        connectionType: 'USB',
+        portName: 'USB001',
+        memoryUsage: '38.25%',
+        uptime: '54321s',
+        platform: 'win32',
+        arch: 'x64'
+      },
+      lastTelemetryAt: expect.any(String)
     }));
     expect(adminRoom.emit).toHaveBeenCalledWith('printer_status_update', expect.objectContaining({
       printerName: 'Epson L6460',
@@ -443,6 +458,16 @@ describe('Printer Agent protocol — per-device telemetry isolation', () => {
       healthStatus: 'ONLINE',
       isWarning: true,
       warningMessage: 'Low Toner'
+    }));
+    expect(companyRoom.emit).toHaveBeenCalledWith('printer_kiosk_telemetry', expect.objectContaining({
+      printerDeviceId: 'device-a',
+      printerName: 'Epson L6460',
+      telemetry: expect.objectContaining({ memoryUsage: '42.50%', platform: 'win32' })
+    }));
+    expect(superadminRoom.emit).toHaveBeenCalledWith('printer_kiosk_telemetry', expect.objectContaining({
+      printerDeviceId: 'device-a',
+      printerName: 'Epson L6460',
+      telemetry: expect.objectContaining({ memoryUsage: '42.50%', platform: 'win32' })
     }));
   });
 

@@ -63,6 +63,7 @@ describe('Phase 3.12 — Authoritative Printer Availability in Admin Overview An
     expect(res.hardware).toBeDefined();
     expect(res.hardware).toEqual({
       totalMachines: 1,
+      totalPrinters: 1,
       activePrinters: 0,
       offlinePrinters: 1,
     });
@@ -90,6 +91,7 @@ describe('Phase 3.12 — Authoritative Printer Availability in Admin Overview An
 
     expect(res.hardware).toEqual({
       totalMachines: 1,
+      totalPrinters: 1,
       activePrinters: 0,
       offlinePrinters: 1,
     });
@@ -110,6 +112,7 @@ describe('Phase 3.12 — Authoritative Printer Availability in Admin Overview An
 
     expect(res.hardware).toEqual({
       totalMachines: 1,
+      totalPrinters: 1,
       activePrinters: 0,
       offlinePrinters: 1,
     });
@@ -138,6 +141,7 @@ describe('Phase 3.12 — Authoritative Printer Availability in Admin Overview An
 
     expect(res.hardware).toEqual({
       totalMachines: 1,
+      totalPrinters: 1,
       activePrinters: 0,
       offlinePrinters: 1,
     });
@@ -167,6 +171,7 @@ describe('Phase 3.12 — Authoritative Printer Availability in Admin Overview An
 
     expect(res.hardware).toEqual({
       totalMachines: 1,
+      totalPrinters: 1,
       activePrinters: 1,
       offlinePrinters: 0,
     });
@@ -195,6 +200,7 @@ describe('Phase 3.12 — Authoritative Printer Availability in Admin Overview An
 
     expect(res.hardware).toEqual({
       totalMachines: 1,
+      totalPrinters: 1,
       activePrinters: 0,
       offlinePrinters: 1,
     });
@@ -246,6 +252,7 @@ describe('Phase 3.12 — Authoritative Printer Availability in Admin Overview An
 
     expect(res.hardware).toEqual({
       totalMachines: 5,
+      totalPrinters: 5,
       activePrinters: 1,
       offlinePrinters: 4,
     });
@@ -312,9 +319,10 @@ describe('Phase 3.12 — Authoritative Printer Availability in Admin Overview An
 
     expect(res).toHaveProperty('hardware');
     expect(res.hardware).toHaveProperty('totalMachines');
+    expect(res.hardware).toHaveProperty('totalPrinters');
     expect(res.hardware).toHaveProperty('activePrinters');
     expect(res.hardware).toHaveProperty('offlinePrinters');
-    expect(Object.keys(res.hardware).sort()).toEqual(['activePrinters', 'offlinePrinters', 'totalMachines'].sort());
+    expect(Object.keys(res.hardware).sort()).toEqual(['activePrinters', 'offlinePrinters', 'totalMachines', 'totalPrinters'].sort());
   });
   test('11. Multi-printer fleet uses fresh child telemetry when legacy status is stale', async () => {
     const freshHeartbeat = new Date(Date.now() - 10 * 1000);
@@ -352,6 +360,15 @@ describe('Phase 3.12 — Authoritative Printer Availability in Admin Overview An
             updatedAt: freshTelemetry,
           },
           {
+            id: 'device-pending',
+            displayName: 'Pending printer',
+            windowsPrinterName: null,
+            status: 'DISCOVERY_REQUIRED',
+            healthStatus: 'UNKNOWN',
+            lastTelemetryAt: null,
+            updatedAt: freshTelemetry,
+          },
+          {
             id: 'device-hp',
             displayName: 'HP',
             windowsPrinterName: 'HP',
@@ -368,8 +385,9 @@ describe('Phase 3.12 — Authoritative Printer Availability in Admin Overview An
 
     expect(res.hardware).toEqual({
       totalMachines: 1,
-      activePrinters: 1,
-      offlinePrinters: 0,
+      totalPrinters: 3,
+      activePrinters: 2,
+      offlinePrinters: 1,
     });
   });
 
