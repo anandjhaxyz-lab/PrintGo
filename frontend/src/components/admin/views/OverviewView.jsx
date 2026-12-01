@@ -110,7 +110,7 @@ export const OverviewView = ({ stats, charts, isLoading }) => {
             <Printer size={18} color="#8b5cf6" />
           </div>
           <div className="admin-kpi-value">
-            {hardware.activePrinters} <span style={{ fontSize: '0.875rem', fontWeight: 400, color: '#64748b' }}>/ {hardware.totalMachines} online</span>
+            {hardware.activePrinters} <span style={{ fontSize: '0.875rem', fontWeight: 400, color: '#64748b' }}>/ {hardware.totalPrinters ?? hardware.totalMachines} online</span>
           </div>
           <div className="admin-kpi-sub">
             <span style={{ color: hardware.offlinePrinters > 0 ? '#ef4444' : '#10b981' }}>

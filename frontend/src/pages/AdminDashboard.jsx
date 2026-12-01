@@ -328,6 +328,12 @@ const AdminDashboard = () => {
       }
     });
 
+    socket.on('printer_kiosk_telemetry', (status) => {
+      if (status?.telemetry) {
+        setTelemetryHistory(prev => appendPrinterDeviceTelemetryHistory(prev, status));
+      }
+    });
+
     socket.on('printer_heartbeat', (payload) => {
       setMachines(prev => updateMachineFromSocketEvent(prev, payload));
     });
