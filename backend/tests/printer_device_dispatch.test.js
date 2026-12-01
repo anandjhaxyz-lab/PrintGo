@@ -4,7 +4,8 @@ process.env.QUEUE_REDIS_REQUIRED = 'false';
 jest.mock('../src/utils/prisma', () => ({
   printJob: {
     findUnique: jest.fn(),
-    updateMany: jest.fn()
+    updateMany: jest.fn(),
+    findMany: jest.fn()
   },
   printHistory: { create: jest.fn() },
   refund: {
@@ -12,6 +13,7 @@ jest.mock('../src/utils/prisma', () => ({
     create: jest.fn()
   },
   reconciliationRecord: {
+    findFirst: jest.fn(),
     create: jest.fn()
   }
 }));
@@ -71,6 +73,8 @@ describe('Backend device-bound PrintJob dispatch gate', () => {
     jest.clearAllMocks();
     process.env.ENABLE_MULTI_PRINTER_DISPATCH = 'true';
     prisma.printJob.updateMany.mockResolvedValue({ count: 1 });
+    prisma.printJob.findMany.mockResolvedValue([]);
+    prisma.reconciliationRecord.findFirst.mockResolvedValue(null);
     prisma.printHistory.create.mockResolvedValue({ id: 'history-1' });
     prisma.refund.findFirst.mockResolvedValue(null);
     prisma.refund.create.mockResolvedValue({ id: 'refund-failed-1', status: 'FAILED' });
@@ -338,5 +342,114 @@ describe('Backend device-bound PrintJob dispatch gate', () => {
 
     // Physical print job was blocked
     expect(room.emit).not.toHaveBeenCalledWith('physical_print_job', expect.any(Object));
+  });
+});
+describe('Stale PRINTING job recovery safety', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    prisma.printJob.findMany.mockResolvedValue([]);
+    prisma.reconciliationRecord.findFirst.mockResolvedValue(null);
+    prisma.reconciliationRecord.create.mockResolvedValue({ id: 'review-1' });
+  });
+
+  test('keeps a stale PRINTING job unchanged and creates a durable operator-review record', async () => {
+    const now = new Date('2026-12-02T00:00:00.000Z');
+    const job = makeDeviceJob({
+      id: 'stuck-cash-job',
+      shortId: 'STUCK001',
+      status: 'PRINTING',
+      updatedAt: new Date(now.getTime() - 20 * 60 * 1000),
+      paymentId: 'cash-payment-1',
+      paymentMode: 'CASH_AT_COUNTER',
+      payment: {
+        id: 'cash-payment-1',
+        status: 'SUCCESS',
+        paymentMethod: 'cash',
+        gatewayOrderId: 'cash_order_STUCK001'
+      }
+    });
+    prisma.printJob.findMany.mockResolvedValue([job]);
+
+    const result = await queueService.flagStuckJobsForOperatorReview({
+      now,
+      staleMs: 15 * 60 * 1000
+    });
+
+    expect(result).toMatchObject({ scannedCount: 1, createdCount: 1, failedCount: 0 });
+    expect(prisma.reconciliationRecord.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        paymentId: 'cash-payment-1',
+        printJobId: 'stuck-cash-job',
+        status: 'MANUAL_REVIEW_REQUIRED',
+        discrepancyType: 'STUCK_PRINT_JOB_REQUIRES_OPERATOR_REVIEW'
+      })
+    });
+    expect(prisma.printJob.updateMany).not.toHaveBeenCalled();
+    expect(paymentsService.refundPayment).not.toHaveBeenCalled();
+    expect(prisma.printHistory.create).not.toHaveBeenCalled();
+  });
+
+  test('blocked cash dispatch creates manual settlement review instead of a Cashfree refund', async () => {
+    process.env.ENABLE_MULTI_PRINTER_DISPATCH = 'false';
+    prisma.printJob.findUnique.mockReset();
+    prisma.printJob.updateMany.mockResolvedValue({ count: 1 });
+    prisma.printHistory.create.mockResolvedValue({ id: 'history-cash-blocked' });
+    prisma.reconciliationRecord.findFirst.mockResolvedValue(null);
+    prisma.reconciliationRecord.create.mockResolvedValue({ id: 'cash-review-1' });
+    prisma.refund.findFirst.mockClear();
+    prisma.refund.create.mockClear();
+    paymentsService.refundPayment.mockClear();
+
+    const job = makeDeviceJob({
+      id: 'blocked-cash-job',
+      shortId: 'CASHBLK1',
+      paymentId: 'blocked-cash-payment',
+      paymentMode: 'CASH_AT_COUNTER',
+      payment: {
+        id: 'blocked-cash-payment',
+        amount: 2,
+        currency: 'INR',
+        status: 'SUCCESS',
+        paymentMethod: 'cash',
+        gatewayOrderId: 'cash_order_CASHBLK1'
+      }
+    });
+    prisma.printJob.findUnique
+      .mockResolvedValueOnce(job)
+      .mockResolvedValueOnce(job);
+
+    const { io } = createIo();
+    await queueService.startPrintingProcess(job.shortId, io);
+
+    expect(prisma.reconciliationRecord.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        paymentId: 'blocked-cash-payment',
+        printJobId: 'blocked-cash-job',
+        status: 'MANUAL_REVIEW_REQUIRED',
+        discrepancyType: 'CASH_REFUND_REQUIRES_MANUAL_SETTLEMENT'
+      })
+    });
+    expect(paymentsService.refundPayment).not.toHaveBeenCalled();
+    expect(prisma.refund.findFirst).not.toHaveBeenCalled();
+    expect(prisma.refund.create).not.toHaveBeenCalled();
+    delete process.env.ENABLE_MULTI_PRINTER_DISPATCH;
+  });
+  test('does not duplicate an unresolved operator-review record', async () => {
+    const job = makeDeviceJob({
+      id: 'stuck-job-existing-review',
+      shortId: 'STUCK002',
+      status: 'PRINTING',
+      updatedAt: new Date('2026-12-01T00:00:00.000Z')
+    });
+    prisma.printJob.findMany.mockResolvedValue([job]);
+    prisma.reconciliationRecord.findFirst.mockResolvedValue({ id: 'existing-review' });
+
+    const result = await queueService.flagStuckJobsForOperatorReview({
+      now: new Date('2026-12-02T00:00:00.000Z'),
+      staleMs: 15 * 60 * 1000
+    });
+
+    expect(result).toMatchObject({ scannedCount: 1, createdCount: 0, alreadyOpenCount: 1 });
+    expect(prisma.reconciliationRecord.create).not.toHaveBeenCalled();
   });
 });

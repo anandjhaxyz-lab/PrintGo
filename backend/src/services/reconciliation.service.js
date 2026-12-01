@@ -59,6 +59,12 @@ const runReconciliation = async (options = {}) => {
       continue;
     }
 
+    // Cash-at-counter receipts are internal cash-ledger events, never Cashfree orders.
+    // Keep internal transaction validation, but skip all gateway order lookups.
+    const isCashAtCounterPayment =
+      String(payment.paymentMethod || '').toLowerCase() === 'cash' ||
+      String(payment.gatewayOrderId || '').toLowerCase().startsWith('cash_order_') ||
+      payment.printJobs?.some(job => job?.paymentMode === 'CASH_AT_COUNTER');
     // A. Check Missing Transaction Ledger Entry
     if (payment.status === 'SUCCESS' && payment.transactions.length === 0) {
       const record = await recordDiscrepancy({
@@ -72,7 +78,7 @@ const runReconciliation = async (options = {}) => {
     }
 
     // B. Reconcile with Gateway for non-demo paid orders
-    if (payment.gatewayOrderId && payment.status === 'SUCCESS') {
+    if (!isCashAtCounterPayment && payment.gatewayOrderId && payment.status === 'SUCCESS') {
       const gwCheck = await cashfreeGateway.getOrderPayments(payment.gatewayOrderId);
       if (gwCheck.success && gwCheck.payments && gwCheck.payments.length > 0) {
         const gwSuccessPayment = gwCheck.payments.find(p => p.payment_status === 'SUCCESS');
@@ -117,6 +123,34 @@ const runReconciliation = async (options = {}) => {
   });
 
   for (const refund of refunds) {
+    const refundPayment = refund.payment;
+    const isCashAtCounterRefund =
+      String(refundPayment?.paymentMethod || '').toLowerCase() === 'cash' ||
+      String(refundPayment?.gatewayOrderId || '').toLowerCase().startsWith('cash_order_') ||
+      refundPayment?.printJobs?.some(job => job?.paymentMode === 'CASH_AT_COUNTER');
+
+    if (isCashAtCounterRefund) {
+      if (['FAILED', 'PENDING', 'PROCESSING'].includes(refund.status)) {
+        const record = await recordDiscrepancy({
+          paymentId: refund.paymentId,
+          refundId: refund.id,
+          printJobId: refund.printJobId || refundPayment?.printJobs?.[0]?.id,
+          status: 'MANUAL_REVIEW_REQUIRED',
+          discrepancyType: 'CASH_REFUND_REQUIRES_MANUAL_SETTLEMENT',
+          details: {
+            message: 'Cash-at-counter refund cannot be processed through Cashfree. Verify whether the physical cash was returned and record the settlement with an authorized operator.',
+            amount: refund.amount,
+            refundStatus: refund.status,
+            failureReason: refund.failureReason || null
+          },
+          dryRun
+        });
+        findings.push(record);
+      }
+      // Do not query Cashfree refund status for a physical cash payment.
+      continue;
+    }
+
     // A. Check for Missing Credit Note on Successful Refunds with Invoices
     if (refund.status === 'SUCCESS') {
       const jobWithInvoice = refund.payment?.printJobs?.find(j => j.invoice);

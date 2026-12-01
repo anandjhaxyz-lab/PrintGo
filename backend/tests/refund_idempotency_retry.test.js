@@ -370,3 +370,75 @@ describe('Phase 4A Refund Idempotency Retry & Concurrency Safety', () => {
     expect(cashfreeGateway.createRefund).not.toHaveBeenCalled();
   });
 });
+describe('Cash-at-counter refund channel safety', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  test('rejects a retry-eligible FAILED cash refund before any Cashfree call or DB claim', async () => {
+    const failedRefund = {
+      id: 'cash-refund-failed-1',
+      paymentId: 'cash-payment-1',
+      idempotencyKey: 'cash-retry-1',
+      amount: 2,
+      status: 'FAILED',
+      retryEligible: true
+    };
+    prisma.refund.findUnique.mockResolvedValueOnce(failedRefund);
+    prisma.payment.findUnique.mockResolvedValueOnce({
+      id: 'cash-payment-1',
+      amount: 2,
+      currency: 'INR',
+      status: 'SUCCESS',
+      paymentMethod: 'cash',
+      paymentGroup: null,
+      gatewayOrderId: 'cash_order_4db78f8d_1795929264588',
+      gatewayPaymentId: null,
+      refunds: [failedRefund],
+      printJobs: [{
+        id: 'cash-job-1',
+        paymentMode: 'CASH_AT_COUNTER',
+        invoice: null,
+        machine: { id: 'machine-1' }
+      }]
+    });
+
+    await expect(refundService.createRefund({
+      paymentId: 'cash-payment-1',
+      amount: 2,
+      idempotencyKey: 'cash-retry-1'
+    })).rejects.toMatchObject({ statusCode: 409 });
+
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(cashfreeGateway.createRefund).not.toHaveBeenCalled();
+  });
+
+  test('recognizes CASH_AT_COUNTER mode even if paymentMethod is absent', async () => {
+    prisma.refund.findUnique.mockResolvedValueOnce(null);
+    prisma.payment.findUnique.mockResolvedValueOnce({
+      id: 'cash-payment-2',
+      amount: 2,
+      currency: 'INR',
+      status: 'SUCCESS',
+      paymentMethod: null,
+      paymentGroup: null,
+      gatewayOrderId: 'legacy-cash-reference',
+      gatewayPaymentId: null,
+      refunds: [],
+      printJobs: [{
+        id: 'cash-job-2',
+        paymentMode: 'CASH_AT_COUNTER',
+        invoice: null,
+        machine: { id: 'machine-1' }
+      }]
+    });
+
+    await expect(refundService.createRefund({
+      paymentId: 'cash-payment-2',
+      amount: 2
+    })).rejects.toThrow(/cannot be refunded through Cashfree/i);
+
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(cashfreeGateway.createRefund).not.toHaveBeenCalled();
+  });
+});
