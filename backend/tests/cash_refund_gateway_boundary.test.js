@@ -85,6 +85,58 @@ describe('WP-15 cash refund / Cashfree gateway boundary', () => {
     });
   });
 
+  test.each(['SUCCESS', 'PROCESSING'])(
+    'blocks an existing %s idempotency record for a cash payment before returning it',
+    async (status) => {
+      const idempotencyKey = `existing-cash-${status.toLowerCase()}-refund`;
+      prisma.refund.findUnique.mockResolvedValue({
+        id: `cash-refund-${status.toLowerCase()}-001`,
+        idempotencyKey,
+        paymentId: cashPayment.id,
+        status,
+        retryEligible: false,
+        payment: cashPayment
+      });
+
+      await expect(refundService.createRefund({
+        paymentId: cashPayment.id,
+        idempotencyKey,
+        amount: 2,
+        reason: 'Idempotency early-return guard test'
+      })).rejects.toMatchObject({ statusCode: 400 });
+
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+      expect(cashfreeGateway.createRefund).not.toHaveBeenCalled();
+    }
+  );
+
+  test('blocks an existing PROCESSING idempotency record when legacy linked PrintJob marks CASH_AT_COUNTER', async () => {
+    const idempotencyKey = 'legacy-cash-processing-refund';
+    prisma.refund.findUnique.mockResolvedValue({
+      id: 'legacy-cash-refund-001',
+      idempotencyKey,
+      paymentId: cashPayment.id,
+      status: 'PROCESSING',
+      retryEligible: false,
+      payment: {
+        ...cashPayment,
+        paymentMethod: null,
+        paymentGroup: null,
+        gatewayOrderId: 'legacy_order_without_gateway_marker',
+        printJobs: [{ id: 'legacy-cash-job-001', paymentMode: 'CASH_AT_COUNTER' }]
+      }
+    });
+
+    await expect(refundService.createRefund({
+      paymentId: cashPayment.id,
+      idempotencyKey,
+      amount: 2
+    })).rejects.toMatchObject({ statusCode: 400 });
+
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(cashfreeGateway.createRefund).not.toHaveBeenCalled();
+  });
+
   test('manual refund request for CASH payment is rejected before DB mutation or gateway dispatch', async () => {
     prisma.refund.findUnique.mockResolvedValue(null);
     prisma.payment.findUnique.mockResolvedValue(cashPayment);
@@ -143,7 +195,8 @@ describe('WP-15 cash refund / Cashfree gateway boundary', () => {
       paymentId: cashPayment.id,
       amount: 2,
       status: 'FAILED',
-      retryEligible: true
+      retryEligible: true,
+      payment: cashPayment
     });
     prisma.payment.findUnique.mockResolvedValue(cashPayment);
 

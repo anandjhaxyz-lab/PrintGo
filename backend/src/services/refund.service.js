@@ -52,12 +52,21 @@ const createRefund = async (params) => {
   if (idempotencyKey) {
     const existingRefund = await prisma.refund.findUnique({
       where: { idempotencyKey },
-      include: { creditNotes: true, payment: true }
+      include: { creditNotes: true, payment: { include: { printJobs: true } } }
     });
     if (existingRefund) {
       // Validate payment ownership: key must belong to the requested payment
       if (existingRefund.paymentId !== paymentId) {
         throw new AppError(`Idempotency key '${idempotencyKey}' is already bound to another payment (${existingRefund.paymentId}). Cross-payment key reuse is forbidden.`, 409);
+      }
+      // Prisma loads the linked payment (including PrintJob cash-mode markers)
+      // with the idempotency record, so cash cannot bypass this early return.
+      if (!existingRefund.payment) {
+        throw new AppError('Payment record not found for existing refund', 404);
+      }
+      if (isCashPayment(existingRefund.payment)) {
+        logger.warn(`Cash refund blocked before idempotent return for payment ${existingRefund.payment.id}`);
+        throw new AppError('Cash-at-counter payments cannot be refunded through Cashfree. Use the separately authorized cash-return process.', 400);
       }
       if (existingRefund.status === 'SUCCESS' || existingRefund.status === 'PROCESSING') {
         logger.info(`Idempotent refund request recognized for key: ${idempotencyKey} (Status: ${existingRefund.status})`);

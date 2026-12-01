@@ -61,7 +61,8 @@ describe('Phase 4A Refund Idempotency Retry & Concurrency Safety', () => {
       amount: 100.0,
       status: 'FAILED',
       retryEligible: true,
-      failureReason: 'Temporary network disconnect'
+      failureReason: 'Temporary network disconnect',
+      payment: basePayment
     };
 
     // Step 1 check
@@ -154,7 +155,8 @@ describe('Phase 4A Refund Idempotency Retry & Concurrency Safety', () => {
       amount: 100.0,
       status: 'FAILED',
       retryEligible: false,
-      failureReason: 'Card issuer permanently declined refund'
+      failureReason: 'Card issuer permanently declined refund',
+      payment: basePayment
     };
 
     prisma.refund.findUnique.mockResolvedValueOnce(unretriableRefund);
@@ -178,7 +180,8 @@ describe('Phase 4A Refund Idempotency Retry & Concurrency Safety', () => {
       paymentId,
       amount: 100.0,
       status: 'SUCCESS',
-      cfRefundId: 'cf_ref_111'
+      cfRefundId: 'cf_ref_111',
+      payment: basePayment
     };
 
     prisma.refund.findUnique.mockResolvedValueOnce(successRefund);
@@ -202,7 +205,8 @@ describe('Phase 4A Refund Idempotency Retry & Concurrency Safety', () => {
       paymentId,
       amount: 100.0,
       status: 'PROCESSING',
-      gatewayRefundId: 'ref_order_001_existing'
+      gatewayRefundId: 'ref_order_001_existing',
+      payment: basePayment
     };
 
     prisma.refund.findUnique.mockResolvedValueOnce(inFlightRefund);
@@ -654,7 +658,8 @@ describe('Phase 4A Refund Idempotency Retry & Concurrency Safety', () => {
         amount: 100.0,
         status: 'PROCESSING',
         retryEligible: false,
-        gatewayRefundId: 'ref_order_001_concurrent'
+        gatewayRefundId: 'ref_order_001_concurrent',
+        payment: basePayment
       };
 
       prisma.refund.findUnique.mockResolvedValueOnce(inFlightRefund);
