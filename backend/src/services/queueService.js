@@ -79,6 +79,15 @@ const failBlockedDeviceDispatch = async (job, expectedStatus, code, reason) => {
       );
     } catch (refundError) {
       console.error(`Job ${job.shortId}: automatic refund failed after dispatch refusal:`, refundError.message);
+      const paymentMethod = String(job.payment?.paymentMethod || '').trim().toLowerCase();
+      const paymentGroup = String(job.payment?.paymentGroup || '').trim().toLowerCase();
+      const gatewayOrderId = String(job.payment?.gatewayOrderId || '').trim().toLowerCase();
+      const isCashAtCounter = String(job.paymentMode || '').trim().toUpperCase() === 'CASH_AT_COUNTER' ||
+        paymentMethod === 'cash' || paymentGroup === 'cash' || gatewayOrderId.startsWith('cash_order_');
+      if (isCashAtCounter) {
+        console.warn(`Job ${job.shortId}: skipped failed gateway-refund and reconciliation records because this is a cash-at-counter payment; operator cash-return confirmation is separate.`);
+        return false;
+      }
       try {
         const idempotencyKey = `device_dispatch_blocked_${job.id}_${job.paymentId}`;
         const existingFailed = await prisma.refund.findFirst({
@@ -624,6 +633,39 @@ const cleanupAbandonedJobs = async (options = {}) => {
   return summary;
 };
 
+/**
+ * Marks stale PRINTING jobs failed and only sends non-cash payments to the gateway refund service.
+ * Exported so the cash/gateway boundary can be regression-tested without a database.
+ */
+const recoverStuckPrintingJobs = async (options = {}) => {
+  const cutoff = options.cutoff instanceof Date ? options.cutoff : new Date(Date.now() - 15 * 60000);
+  const stuckJobs = await prisma.printJob.findMany({
+    where: { status: 'PRINTING', updatedAt: { lt: cutoff } }
+  });
+
+  for (const job of stuckJobs || []) {
+    console.error('Job ' + job.shortId + ' stuck in PRINTING for >15 mins. Marking FAILED.');
+    await prisma.printJob.update({ where: { id: job.id }, data: { status: 'FAILED' } });
+
+    const isCashAtCounterJob = String(job.paymentMode || '').trim().toUpperCase() === 'CASH_AT_COUNTER';
+    if (job.paymentId && !isCashAtCounterJob) {
+      try {
+        console.log('Initiating automated recovery refund via refund.service for stuck job ' + job.shortId + '...');
+        const refundService = require('./refund.service');
+        await refundService.createRefund({
+          paymentId: job.paymentId,
+          reason: 'Automated crash recovery refund: print job stuck in PRINTING for >15 minutes',
+          idempotencyKey: 'auto_recovery_' + job.id + '_' + job.paymentId,
+          initiatedBy: 'SYSTEM'
+        });
+      } catch (refundErr) {
+        console.error('Automated refund failed/skipped for stuck job ' + job.shortId + ':', refundErr.message);
+      }
+    } else if (isCashAtCounterJob) {
+      console.warn('Automated gateway refund skipped for cash-at-counter job ' + job.shortId + '; cash return requires separate operator confirmation.');
+    }
+  }
+};
 // Cleanup abandoned jobs and stuck PRINTING jobs every 15 minutes
 const cleanupTimer = setInterval(async () => {
   try {
@@ -635,35 +677,7 @@ const cleanupTimer = setInterval(async () => {
     await cleanupAbandonedJobs({ deleteFileFn: deleteFile });
 
     // 2. P3-004: Fail and refund stuck PRINTING jobs (Agent crash recovery)
-    const stuckJobs = await prisma.printJob.findMany({
-      where: {
-        status: 'PRINTING',
-        updatedAt: { lt: fifteenMinsAgo }
-      }
-    });
-
-    for (const job of stuckJobs) {
-      console.error(`⚠️  Job ${job.shortId} stuck in PRINTING for >15 mins. Marking FAILED.`);
-      await prisma.printJob.update({
-        where: { id: job.id },
-        data: { status: 'FAILED' }
-      });
-
-      if (job.paymentId) {
-        try {
-          console.log(`Initiating automated recovery refund via refund.service for stuck job ${job.shortId}...`);
-          const refundService = require('./refund.service');
-          await refundService.createRefund({
-            paymentId: job.paymentId,
-            reason: 'Automated crash recovery refund: print job stuck in PRINTING for >15 minutes',
-            idempotencyKey: `auto_recovery_${job.id}_${job.paymentId}`,
-            initiatedBy: 'SYSTEM'
-          });
-        } catch (refundErr) {
-          console.error(`Automated refund failed/skipped for stuck job ${job.shortId}:`, refundErr.message);
-        }
-      }
-    }
+    await recoverStuckPrintingJobs({ cutoff: fifteenMinsAgo });
 
     // 3. Delete files for COMPLETED, FAILED, and REFUNDED jobs older than 1 hour
     await cleanupExpiredJobFiles({ deleteFileFn: deleteFile });
@@ -772,6 +786,7 @@ module.exports = {
   initWorker,
   cleanupAbandonedJobs,
   cleanupExpiredJobFiles,
+  recoverStuckPrintingJobs,
   buildAbandonedJobWhere,
   hasProtectedJobReferences,
   getQueueHealth,

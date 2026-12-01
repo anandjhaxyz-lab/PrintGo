@@ -8,8 +8,8 @@ function assertDisposableDatabaseUrl() {
   if (!raw) throw new Error('DATABASE_URL is required for the integration test.');
   const parsed = new URL(raw);
   const databaseName = parsed.pathname.replace(/^\//, '').split('?')[0];
-  if (!['localhost', '127.0.0.1'].includes(parsed.hostname) || databaseName !== 'printgo_disposable_target') {
-    throw new Error('Safety stop: integration tests may run only against local printgo_disposable_target.');
+  if (!['localhost', '127.0.0.1'].includes(parsed.hostname) || parsed.port !== '5433' || databaseName !== 'printgo_disposable_target') {
+    throw new Error('Safety stop: integration tests may run only against local printgo_disposable_target on port 5433.');
   }
 }
 
@@ -19,12 +19,28 @@ describe('Actual Concurrent Refund Retry Integration & Gateway Idempotency', () 
   const idempotencyKey = 'idemp_concurrent_retry_01';
   let originalCreateRefund;
   let originalGetRefundDetails;
+  let originalMockMode;
+  let originalMockHandlers;
 
   beforeAll(async () => {
     assertDisposableDatabaseUrl();
-    cashfreeGateway.setMockMode(true);
     originalCreateRefund = cashfreeGateway.createRefund;
     originalGetRefundDetails = cashfreeGateway.getRefundDetails;
+    originalMockMode = cashfreeGateway.mockMode;
+    originalMockHandlers = cashfreeGateway.mockHandlers;
+    cashfreeGateway.setMockMode(true, {
+      getOrderPayments: async (orderId) => ({
+        success: true,
+        payments: [{
+          cf_payment_id: 1234567,
+          order_id: orderId,
+          payment_amount: 100.0,
+          payment_currency: 'INR',
+          payment_status: 'SUCCESS',
+          payment_method: { upi: { channel: 'gpay' } }
+        }]
+      })
+    });
 
     // Seed Payment 1
     await prisma.payment.upsert({
@@ -70,6 +86,7 @@ describe('Actual Concurrent Refund Retry Integration & Gateway Idempotency', () 
   afterAll(async () => {
     cashfreeGateway.createRefund = originalCreateRefund;
     cashfreeGateway.getRefundDetails = originalGetRefundDetails;
+    cashfreeGateway.setMockMode(originalMockMode, originalMockHandlers || {});
     await prisma.reconciliationRecord.deleteMany({ where: { paymentId: { in: [paymentId, paymentId2] } } }).catch(() => {});
     await prisma.transaction.deleteMany({ where: { paymentId: { in: [paymentId, paymentId2] } } }).catch(() => {});
     await prisma.refund.deleteMany({ where: { paymentId: { in: [paymentId, paymentId2] } } }).catch(() => {});
@@ -235,8 +252,22 @@ describe('Actual Concurrent Refund Retry Integration & Gateway Idempotency', () 
       return { success: false, status: 'NOT_FOUND' };
     });
 
-    // Run existing reconciliation service
+    // Seed the normal ledger entries for both successful payments so this test
+    // isolates refund crash recovery instead of creating unrelated missing-ledger findings.
+    await prisma.transaction.createMany({
+      data: [paymentId, paymentId2].map((id) => ({
+        paymentId: id,
+        action: 'PAYMENT_SUCCESS',
+        status: 'SUCCESS',
+        amount: 100.0
+      }))
+    });
+
+    // Run reconciliation with a deterministic INR 100 Cashfree mock response.
     const report = await reconciliationService.runReconciliation({ limit: 50, dryRun: false });
+    expect(report.success).toBe(true);
+    expect(report.totalDiscrepancies).toBe(0);
+    expect(report.findings).toEqual([]);
 
     // Verify refund was transitioned from PROCESSING to SUCCESS
     const recovered = await prisma.refund.findUnique({
