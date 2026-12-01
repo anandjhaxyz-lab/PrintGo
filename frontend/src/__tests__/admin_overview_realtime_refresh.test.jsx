@@ -117,6 +117,7 @@ describe('Phase 3.12 — Admin Dashboard Real-Time Overview Refresh & Debounce',
 
     // Check that socket listener was registered
     expect(mockSocket.on).toHaveBeenCalledWith('printer_status_update', expect.any(Function));
+    expect(mockSocket.on).toHaveBeenCalledWith('printer_device_status_update', expect.any(Function));
 
     // Initially 0 / 1 online
     expect(screen.getByText(/\/ 1 online/i)).toBeInTheDocument();

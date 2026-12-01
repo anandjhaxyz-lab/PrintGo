@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import axios from 'axios';
 import { io } from 'socket.io-client';
 import { AdminLogin } from '../components/admin/AdminLogin';
+import { updatePrinterDeviceStatusFromSocketEvent } from '../utils/printerDeviceTelemetry';
 import { AdminSidebar } from '../components/admin/AdminSidebar';
 import { AdminTopbar } from '../components/admin/AdminTopbar';
 
@@ -95,6 +96,7 @@ const AdminDashboard = () => {
   // Telemetry & Hardware Realtime
   const [printerStatus, setPrinterStatus] = useState({ isError: false, message: 'Online' });
   const [telemetryHistory, setTelemetryHistory] = useState([]);
+  const [printerDeviceStatuses, setPrinterDeviceStatuses] = useState({});
 
   // Verify stored token on mount
   useEffect(() => {
@@ -142,6 +144,7 @@ const AdminDashboard = () => {
     delete axios.defaults.headers.common['Authorization'];
     setIsAuthenticated(false);
     setCurrentUser(null);
+    setPrinterDeviceStatuses({});
   };
 
   // Primary data loader
@@ -322,6 +325,10 @@ const AdminDashboard = () => {
       }
     });
 
+    socket.on('printer_device_status_update', (status) => {
+      setPrinterDeviceStatuses(prev => updatePrinterDeviceStatusFromSocketEvent(prev, status));
+    });
+
     socket.on('printer_heartbeat', (payload) => {
       setMachines(prev => updateMachineFromSocketEvent(prev, payload));
     });
@@ -460,6 +467,7 @@ const AdminDashboard = () => {
               telemetryHistory={telemetryHistory}
               printerStatus={printerStatus}
               currentUser={currentUser}
+              printerDeviceStatuses={printerDeviceStatuses}
               onRefresh={loadDashboardData}
             />
           )}

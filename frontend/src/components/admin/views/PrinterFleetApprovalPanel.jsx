@@ -4,8 +4,58 @@ import { QRCodeSVG } from 'qrcode.react';
 import { Printer, RefreshCw, CheckCircle2, AlertCircle, Clock, QrCode, Copy, X } from 'lucide-react';
 
 const API_URL = import.meta.env.VITE_API_URL || '';
+const PRINTER_TELEMETRY_FRESHNESS_MS = 90_000;
+const PRINTER_TELEMETRY_CLOCK_SKEW_MS = 30_000;
 
-export const PrinterFleetApprovalPanel = ({ currentUser }) => {
+const PrinterDeviceHealthStatus = ({ device, liveStatus, nowMs }) => {
+  const storedTimestamp = Date.parse(device.lastTelemetryAt || '');
+  const liveTimestamp = Date.parse(liveStatus?.lastTelemetryAt || '');
+  const useLiveStatus = Number.isFinite(liveTimestamp) &&
+    (!Number.isFinite(storedTimestamp) || liveTimestamp >= storedTimestamp);
+  const lastTelemetryAt = useLiveStatus ? liveStatus.lastTelemetryAt : device.lastTelemetryAt;
+  const lastTelemetryTimestamp = Date.parse(lastTelemetryAt || '');
+  const hasTelemetryTimestamp = Number.isFinite(lastTelemetryTimestamp);
+  const telemetryAgeMs = hasTelemetryTimestamp ? nowMs - lastTelemetryTimestamp : Number.POSITIVE_INFINITY;
+  const clockIsAhead = hasTelemetryTimestamp && telemetryAgeMs < -PRINTER_TELEMETRY_CLOCK_SKEW_MS;
+  const telemetryIsFresh = hasTelemetryTimestamp && !clockIsAhead && telemetryAgeMs <= PRINTER_TELEMETRY_FRESHNESS_MS;
+  const healthStatus = telemetryIsFresh
+    ? ((useLiveStatus && liveStatus?.healthStatus) || device.healthStatus || 'UNKNOWN')
+    : (hasTelemetryTimestamp ? 'STALE' : 'UNKNOWN');
+  const warningMessage = telemetryIsFresh && useLiveStatus && liveStatus?.isWarning === true && liveStatus?.isError === false
+    ? (liveStatus.warningMessage || '')
+    : '';
+  const errorMessage = telemetryIsFresh && useLiveStatus && liveStatus?.isError === true
+    ? (liveStatus.errorMessage || '')
+    : '';
+  const healthColor = healthStatus === 'ONLINE' ? '#166534' : ['UNKNOWN', 'STALE'].includes(healthStatus) ? '#64748b' : '#991b1b';
+  const formattedTelemetryAt = hasTelemetryTimestamp ? new Date(lastTelemetryTimestamp).toLocaleString() : 'Never received';
+
+  return (
+    <div style={{ marginTop: '0.55rem', padding: '7px 8px', borderRadius: '7px', background: '#f8fafc', fontSize: '0.7rem', lineHeight: 1.5 }}>
+      <div style={{ color: healthColor }}><strong>Hardware health:</strong> {String(healthStatus).replace(/_/g, ' ')}</div>
+      {warningMessage ? (
+        <div role="status" style={{ marginTop: '3px', color: '#92400e', background: '#fffbeb', borderRadius: '5px', padding: '4px 6px' }}>
+          Warning: {warningMessage}. Printing remains available.
+        </div>
+      ) : null}
+      {errorMessage ? (
+        <div role="alert" style={{ marginTop: '3px', color: '#991b1b' }}>{errorMessage}</div>
+      ) : null}
+      {!telemetryIsFresh ? (
+        <div role="status" style={{ marginTop: '3px', color: '#475569' }}>
+          {clockIsAhead
+            ? 'Telemetry timestamp is ahead of this device clock. Current printer state cannot be confirmed.'
+            : hasTelemetryTimestamp
+              ? 'No recent telemetry for more than 90 seconds. Current printer state cannot be confirmed.'
+              : 'No telemetry timestamp received. Current printer state cannot be confirmed.'}
+        </div>
+      ) : null}
+      <div style={{ color: '#64748b', marginTop: '2px' }}>Last telemetry: {formattedTelemetryAt}</div>
+    </div>
+  );
+};
+
+export const PrinterFleetApprovalPanel = ({ currentUser, printerDeviceStatuses = {} }) => {
   const [discoveries, setDiscoveries] = useState([]);
   const [devices, setDevices] = useState([]);
   const [deviceQrEnabled, setDeviceQrEnabled] = useState(false);
@@ -14,6 +64,7 @@ export const PrinterFleetApprovalPanel = ({ currentUser }) => {
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [qrPreview, setQrPreview] = useState(null);
+  const [telemetryClockMs, setTelemetryClockMs] = useState(() => Date.now());
 
   const canApprove = ['SUPERADMIN', 'FRANCHISEE'].includes(currentUser?.role);
 
@@ -38,6 +89,11 @@ export const PrinterFleetApprovalPanel = ({ currentUser }) => {
   useEffect(() => {
     loadFleet();
   }, [loadFleet]);
+
+  useEffect(() => {
+    const clockInterval = setInterval(() => setTelemetryClockMs(Date.now()), 15_000);
+    return () => clearInterval(clockInterval);
+  }, []);
 
   const approve = async (discovery) => {
     if (!canApprove || busyId) return;
@@ -352,6 +408,7 @@ export const PrinterFleetApprovalPanel = ({ currentUser }) => {
                 <div style={{ marginTop: '0.35rem', fontSize: '0.7rem', color: '#64748b' }}>
                   {device.connectionType || 'Unknown connection'} · {device.portName || 'Port not reported'}
                 </div>
+                <PrinterDeviceHealthStatus device={device} liveStatus={printerDeviceStatuses[device.id]} nowMs={telemetryClockMs} />
                 {device.dispatchLease && (
                   <div style={{ marginTop: '0.55rem', padding: '7px 8px', borderRadius: '7px', background: '#fff7ed', color: '#9a3412', fontSize: '0.68rem', lineHeight: 1.45 }}>
                     Dispatch in progress: {device.dispatchLease.jobShortId}. Disable/remap is locked while the Agent submits this job.

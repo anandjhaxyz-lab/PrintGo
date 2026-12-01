@@ -42,6 +42,7 @@ export const PrintersView = ({
   telemetryHistory = [],
   printerStatus,
   currentUser,
+  printerDeviceStatuses = {},
   onRefresh
 }) => {
   // Dedicated QR state indexed by machineId
@@ -259,7 +260,7 @@ export const PrintersView = ({
 
   return (
     <div>
-      <PrinterFleetApprovalPanel currentUser={currentUser} />
+      <PrinterFleetApprovalPanel currentUser={currentUser} printerDeviceStatuses={printerDeviceStatuses} />
       {/* Global Alerts */}
       {globalSuccess && (
         <div
