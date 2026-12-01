@@ -403,6 +403,12 @@ async function handlePrinterDeviceTelemetry({ socket, io, prisma, logger, status
     if (!isPlainObject(status) || typeof status.isError !== 'boolean') {
       throw new PrinterAgentProtocolError('INVALID_DEVICE_TELEMETRY', 'Device telemetry status must contain a boolean isError field.');
     }
+    if (status.isWarning !== undefined && typeof status.isWarning !== 'boolean') {
+      throw new PrinterAgentProtocolError('INVALID_DEVICE_TELEMETRY', 'Optional isWarning must be a boolean when provided.');
+    }
+    if (status.isWarning === true && status.isError !== false) {
+      throw new PrinterAgentProtocolError('INVALID_DEVICE_TELEMETRY', 'A warning cannot also be reported as a blocking printer error.');
+    }
 
     const printerDeviceId = boundedText(status.printerDeviceId, 128, 'printerDeviceId', true);
     const device = await prisma.printerDevice.findFirst({
@@ -429,6 +435,13 @@ async function handlePrinterDeviceTelemetry({ socket, io, prisma, logger, status
     }
 
     const errorMessage = boundedText(status.errorMessage, 128, 'errorMessage') || '';
+    const isWarning = status.isWarning === true;
+    const warningMessage = isWarning
+      ? (boundedText(status.warningMessage, 128, 'warningMessage') || '')
+      : '';
+    if (isWarning && !warningMessage) {
+      throw new PrinterAgentProtocolError('INVALID_DEVICE_TELEMETRY', 'Warning telemetry must include a non-empty warningMessage.');
+    }
     const message = errorMessage.toLowerCase();
     let healthStatus = 'UNKNOWN';
 
@@ -467,6 +480,8 @@ async function handlePrinterDeviceTelemetry({ socket, io, prisma, logger, status
       printerName,
       connectionType,
       isError: status.isError,
+      isWarning,
+      warningMessage,
       errorMessage,
       telemetry,
       healthStatus,

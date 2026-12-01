@@ -353,6 +353,123 @@ describe('Printer Agent protocol — per-device telemetry isolation', () => {
     }));
   });
 
+  test('preserves Low Toner as a non-blocking per-device warning without marking the printer offline', async () => {
+    const socket = {
+      userType: 'printer',
+      machineId: 'machine-a',
+      companyId: 'company-a',
+      agentProtocol: { supportsMultiPrinter: true }
+    };
+    const prisma = {
+      printerDevice: {
+        findFirst: jest.fn().mockResolvedValue({ id: 'device-a', windowsPrinterName: 'Epson L6460' }),
+        update: jest.fn().mockResolvedValue({})
+      }
+    };
+    const companyRoom = { emit: jest.fn() };
+    const superadminRoom = { emit: jest.fn() };
+    const io = { to: jest.fn((room) => room === 'company_company-a' ? companyRoom : superadminRoom) };
+
+    const result = await handlePrinterDeviceTelemetry({
+      socket,
+      io,
+      prisma,
+      logger: { warn: jest.fn() },
+      status: {
+        printerDeviceId: 'device-a',
+        printerName: 'Epson L6460',
+        isError: false,
+        isWarning: true,
+        warningMessage: 'Low Toner',
+        errorMessage: 'Low Toner',
+        connectionType: 'USB',
+        telemetry: { portName: 'USB001' }
+      }
+    });
+
+    expect(result).toEqual({ accepted: true, printerDeviceId: 'device-a', healthStatus: 'ONLINE' });
+    expect(prisma.printerDevice.update).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'device-a' },
+      data: expect.objectContaining({ healthStatus: 'ONLINE', lastTelemetryAt: expect.any(Date) })
+    }));
+    expect(companyRoom.emit).toHaveBeenCalledWith('printer_device_status_update', expect.objectContaining({
+      printerDeviceId: 'device-a',
+      healthStatus: 'ONLINE',
+      isError: false,
+      isWarning: true,
+      warningMessage: 'Low Toner'
+    }));
+    expect(superadminRoom.emit).toHaveBeenCalledWith('printer_device_status_update', expect.objectContaining({
+      printerDeviceId: 'device-a',
+      healthStatus: 'ONLINE',
+      isWarning: true,
+      warningMessage: 'Low Toner'
+    }));
+  });
+
+  test('accepts legacy telemetry with no isWarning field and broadcasts no warning', async () => {
+    const prisma = {
+      printerDevice: {
+        findFirst: jest.fn().mockResolvedValue({ id: 'device-a', windowsPrinterName: 'Epson L6460' }),
+        update: jest.fn().mockResolvedValue({})
+      }
+    };
+    const room = { emit: jest.fn() };
+    const result = await handlePrinterDeviceTelemetry({
+      socket: { userType: 'printer', machineId: 'machine-a', agentProtocol: { supportsMultiPrinter: true } },
+      io: { to: jest.fn(() => room) },
+      prisma,
+      logger: { warn: jest.fn() },
+      status: {
+        printerDeviceId: 'device-a',
+        printerName: 'Epson L6460',
+        isError: false,
+        errorMessage: '',
+        connectionType: 'USB'
+      }
+    });
+
+    expect(result).toEqual({ accepted: true, printerDeviceId: 'device-a', healthStatus: 'ONLINE' });
+    expect(room.emit).toHaveBeenCalledWith('printer_device_status_update', expect.objectContaining({
+      isError: false,
+      isWarning: false,
+      warningMessage: ''
+    }));
+  });
+
+  test.each([
+    { isWarning: 'true', isError: false, warningMessage: 'Low Toner' },
+    { isWarning: 1, isError: false, warningMessage: 'Low Toner' },
+    { isWarning: true, isError: true, warningMessage: 'Low Toner' },
+    { isWarning: true, isError: false, warningMessage: '' },
+    { isWarning: true, isError: false }
+  ])('rejects malformed or contradictory warning payloads %# without updating device health', async (warningFields) => {
+    const prisma = {
+      printerDevice: {
+        findFirst: jest.fn().mockResolvedValue({ id: 'device-a', windowsPrinterName: 'Epson L6460' }),
+        update: jest.fn()
+      }
+    };
+    const io = { to: jest.fn() };
+    const result = await handlePrinterDeviceTelemetry({
+      socket: { userType: 'printer', machineId: 'machine-a', agentProtocol: { supportsMultiPrinter: true } },
+      io,
+      prisma,
+      logger: { warn: jest.fn() },
+      status: {
+        printerDeviceId: 'device-a',
+        printerName: 'Epson L6460',
+        errorMessage: 'Low Toner',
+        connectionType: 'USB',
+        ...warningFields
+      }
+    });
+
+    expect(result).toEqual({ accepted: false, code: 'INVALID_DEVICE_TELEMETRY' });
+    expect(prisma.printerDevice.update).not.toHaveBeenCalled();
+    expect(io.to).not.toHaveBeenCalled();
+  });
+
   test('rejects telemetry and preserves health when Windows queue name does not match approved device queue', async () => {
     const socket = {
       userType: 'printer',
