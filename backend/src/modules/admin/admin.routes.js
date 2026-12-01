@@ -324,7 +324,7 @@ router.post('/dispatch-job', restrictTo('SUPERADMIN'), async (req, res, next) =>
       if (restoredFromFailed) {
         await prisma.printJob.updateMany({
           where: { id: existingJob.id, status: 'WAITING' },
-          data: { status: 'FAILED' }
+          data: { status: 'FAILED', reservedForRetry: false }
         }).catch(err => console.error(`Rollback error for stranded job ${cleanShortId}:`, err));
 
         if (prisma.printHistory) {
@@ -345,7 +345,7 @@ router.post('/dispatch-job', restrictTo('SUPERADMIN'), async (req, res, next) =>
       if (restoredFromFailed) {
         await prisma.printJob.updateMany({
           where: { id: existingJob.id, status: 'WAITING' },
-          data: { status: 'FAILED' }
+          data: { status: 'FAILED', reservedForRetry: false }
         }).catch(err => console.error(`Rollback error for failed dispatch ${cleanShortId}:`, err));
 
         if (prisma.printHistory) {

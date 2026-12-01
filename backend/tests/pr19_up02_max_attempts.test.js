@@ -76,6 +76,9 @@ const mockPrisma = {
       }
 
       if (data.status) job.status = data.status;
+      if (Object.prototype.hasOwnProperty.call(data, 'reservedForRetry')) {
+        job.reservedForRetry = data.reservedForRetry;
+      }
       if (data.printAttempts?.increment) {
         job.printAttempts = (job.printAttempts || 0) + data.printAttempts.increment;
       }
@@ -591,12 +594,62 @@ describe('UP-02: Transaction-Wide Maximum Attempts Enforcement (Max 3 Total Atte
     // Job must be rolled back to FAILED, NOT stranded in WAITING
     const saved = mockJobs.get(shortId);
     expect(saved.status).toBe('FAILED');
+    expect(saved.reservedForRetry).toBe(false);
     // A queue submission failure must not consume the Payment-level attempt reservation.
     expect(mockPayments.get(paymentId).authorizedPrintAttempts).toBe(1);
     spy.mockRestore();
   });
 
-  test('6f1. Payment attempt reservation rolls back when atomic PRINTING claim fails', async () => {
+  test('6f1. Admin dispatch clears retry reservation when queue returns success:false', async () => {
+    const shortId = 'job-admin-dispatch-refused';
+    const paymentId = 'pay-admin-dispatch-refused';
+    mockPayments.set(paymentId, {
+      id: paymentId,
+      status: 'SUCCESS',
+      authorizedPrintAttempts: 1,
+      legacyAttemptsUnknown: false
+    });
+    mockJobs.set(shortId, {
+      id: 'uuid-admin-dispatch-refused',
+      shortId,
+      status: 'FAILED',
+      paymentId,
+      printAttempts: 1,
+      legacyAttemptsUnknown: false,
+      reservedForRetry: false,
+      cost: 10,
+      machineId: 'm-01',
+      document: { filename: 'doc.pdf', originalName: 'doc.pdf' }
+    });
+
+    const spy = jest.spyOn(queueService, 'startPrintingProcess').mockResolvedValueOnce({
+      success: false,
+      code: 'PRINTER_UNAVAILABLE',
+      message: 'Printer agent is unavailable'
+    });
+
+    const res = await request(app)
+      .post('/api/admin/dispatch-job')
+      .send({ shortId, reason: 'Operator verified printer issue and requests retry' });
+
+    expect(res.status).toBe(400);
+    expect(res.body.success).toBe(false);
+    expect(res.body.error).toBe('PRINTER_UNAVAILABLE');
+
+    const saved = mockJobs.get(shortId);
+    expect(saved.status).toBe('FAILED');
+    expect(saved.reservedForRetry).toBe(false);
+    expect(saved.printAttempts).toBe(1);
+    expect(mockPayments.get(paymentId).authorizedPrintAttempts).toBe(1);
+    expect(mockPrintHistories.some((entry) =>
+      entry.printJobId === saved.id &&
+      entry.errorDetails.includes('Dispatch refused rollback to FAILED [PRINTER_UNAVAILABLE]')
+    )).toBe(true);
+
+    spy.mockRestore();
+  });
+
+  test('6f2. Payment attempt reservation rolls back when atomic PRINTING claim fails', async () => {
     const shortId = 'job-admin-claim-race';
     const paymentId = 'pay-admin-claim-race';
     mockPayments.set(paymentId, {
@@ -627,6 +680,7 @@ describe('UP-02: Transaction-Wide Maximum Attempts Enforcement (Max 3 Total Atte
     expect(res.status).toBe(400);
     expect(res.body.error).toBe('DISPATCH_CLAIM_FAILED');
     expect(mockJobs.get(shortId).status).toBe('FAILED');
+    expect(mockJobs.get(shortId).reservedForRetry).toBe(false);
     expect(mockJobs.get(shortId).printAttempts).toBe(1);
     expect(mockPayments.get(paymentId).authorizedPrintAttempts).toBe(1);
   });
