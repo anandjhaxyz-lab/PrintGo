@@ -25,6 +25,7 @@ const mockPayments = new Map();
 const mockRefunds = new Map();
 const mockActivityLogs = [];
 const mockPrintHistories = [];
+let failNextQueueClaim = false;
 
 const mockPrisma = {
   printJob: {
@@ -55,6 +56,10 @@ const mockPrisma = {
       return results;
     }),
     updateMany: jest.fn(async ({ where, data }) => {
+      if (failNextQueueClaim && where.status === 'WAITING' && data.status === 'PRINTING') {
+        failNextQueueClaim = false;
+        return { count: 0 };
+      }
       let job = null;
       if (where.shortId) job = mockJobs.get(where.shortId);
       else if (where.id) {
@@ -182,6 +187,7 @@ describe('UP-02: Transaction-Wide Maximum Attempts Enforcement (Max 3 Total Atte
     mockRefunds.clear();
     mockActivityLogs.length = 0;
     mockPrintHistories.length = 0;
+    failNextQueueClaim = false;
     mockCurrentUser = superadmin;
     mockPrisma.activityLog.create.mockImplementation(async ({ data }) => {
       mockActivityLogs.push(data);
@@ -585,7 +591,44 @@ describe('UP-02: Transaction-Wide Maximum Attempts Enforcement (Max 3 Total Atte
     // Job must be rolled back to FAILED, NOT stranded in WAITING
     const saved = mockJobs.get(shortId);
     expect(saved.status).toBe('FAILED');
+    // A queue submission failure must not consume the Payment-level attempt reservation.
+    expect(mockPayments.get(paymentId).authorizedPrintAttempts).toBe(1);
     spy.mockRestore();
+  });
+
+  test('6f1. Payment attempt reservation rolls back when atomic PRINTING claim fails', async () => {
+    const shortId = 'job-admin-claim-race';
+    const paymentId = 'pay-admin-claim-race';
+    mockPayments.set(paymentId, {
+      id: paymentId,
+      status: 'SUCCESS',
+      authorizedPrintAttempts: 1,
+      legacyAttemptsUnknown: false
+    });
+    mockJobs.set(shortId, {
+      id: 'uuid-admin-claim-race',
+      shortId,
+      status: 'FAILED',
+      paymentId,
+      printAttempts: 1,
+      legacyAttemptsUnknown: false,
+      cost: 10,
+      machineId: 'm-01',
+      document: { filename: 'doc.pdf', originalName: 'doc.pdf' }
+    });
+
+    // Fail only the queue's WAITING -> PRINTING claim, after Payment reservation.
+    failNextQueueClaim = true;
+
+    const res = await request(app)
+      .post('/api/admin/dispatch-job')
+      .send({ shortId, reason: 'Operator verified printer issue and requests retry' });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe('DISPATCH_CLAIM_FAILED');
+    expect(mockJobs.get(shortId).status).toBe('FAILED');
+    expect(mockJobs.get(shortId).printAttempts).toBe(1);
+    expect(mockPayments.get(paymentId).authorizedPrintAttempts).toBe(1);
   });
 
   test('6g. Admin dispatch rejects retry of commercial job (cost > 0, !isTest) when payment record is missing', async () => {
@@ -1015,5 +1058,66 @@ describe('UP-02: Transaction-Wide Maximum Attempts Enforcement (Max 3 Total Atte
     const res = await queueService.processJob(shortId);
     expect(res.success).toBe(false);
     expect(res.code).toBe('LEGACY_ATTEMPTS_EXHAUSTED');
+  });
+
+  test('15. Authorized retry queue claim rejects when Payment attempt ceiling is already exhausted', async () => {
+    const shortId = 'job-legacy-service-attempt-cap';
+    const paymentId = 'pay-legacy-service-attempt-cap';
+    mockPayments.set(paymentId, {
+      id: paymentId,
+      status: 'SUCCESS',
+      authorizedPrintAttempts: 3,
+      legacyAttemptsUnknown: false
+    });
+    mockJobs.set(shortId, {
+      id: 'uuid-legacy-service-attempt-cap',
+      shortId,
+      status: 'WAITING',
+      paymentId,
+      printAttempts: 1,
+      legacyAttemptsUnknown: false,
+      cost: 10,
+      machineId: 'm-01'
+    });
+
+    const result = await queueService.processJob(shortId, { isAuthorizedRetry: true });
+
+    expect(result.success).toBe(false);
+    expect(result.code).toBe('MAX_PRINT_ATTEMPTS_EXCEEDED');
+    expect(mockJobs.get(shortId).status).toBe('WAITING');
+    expect(mockPayments.get(paymentId).authorizedPrintAttempts).toBe(3);
+  });
+
+  test('16. Authorized retry queue claim rejects when an active refund exists', async () => {
+    const shortId = 'job-legacy-service-refund';
+    const paymentId = 'pay-legacy-service-refund';
+    mockPayments.set(paymentId, {
+      id: paymentId,
+      status: 'SUCCESS',
+      authorizedPrintAttempts: 1,
+      legacyAttemptsUnknown: false
+    });
+    mockRefunds.set('ref-legacy-service', {
+      id: 'ref-legacy-service',
+      paymentId,
+      status: 'PROCESSING'
+    });
+    mockJobs.set(shortId, {
+      id: 'uuid-legacy-service-refund',
+      shortId,
+      status: 'WAITING',
+      paymentId,
+      printAttempts: 1,
+      legacyAttemptsUnknown: false,
+      cost: 10,
+      machineId: 'm-01'
+    });
+
+    const result = await queueService.processJob(shortId, { isAuthorizedRetry: true });
+
+    expect(result.success).toBe(false);
+    expect(result.code).toBe('PAYMENT_ALREADY_REFUNDED');
+    expect(mockJobs.get(shortId).status).toBe('WAITING');
+    expect(mockPayments.get(paymentId).authorizedPrintAttempts).toBe(1);
   });
 });

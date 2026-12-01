@@ -208,9 +208,7 @@ const processJob = async (shortId, options = {}) => {
 
     // Fast check on payment level if payment is already exhausted
     if (dbJob.payment) {
-      const isExhausted = isAuthorizedRetry
-        ? dbJob.payment.authorizedPrintAttempts > MAX_PRINT_ATTEMPTS
-        : dbJob.payment.authorizedPrintAttempts >= MAX_PRINT_ATTEMPTS;
+      const isExhausted = dbJob.payment.authorizedPrintAttempts >= MAX_PRINT_ATTEMPTS;
 
       if (isExhausted) {
         console.warn(`Payment ${dbJob.paymentId}: Transaction print attempts cap reached (${dbJob.payment.authorizedPrintAttempts}/${MAX_PRINT_ATTEMPTS}). Disallowing dispatch for job ${shortId}.`);
@@ -311,20 +309,71 @@ const processJob = async (shortId, options = {}) => {
             throw err;
           }
         } else {
-          // For authorized retries, ensure payment does not have unverified legacy history or exceed cap
+          // Authorized retry: reserve the Payment attempt in the SAME transaction
+          // as the WAITING -> PRINTING claim. A failed claim rolls both changes back.
+          if (typeof client.$executeRawUnsafe === 'function') {
+            await client.$executeRawUnsafe(`SELECT pg_advisory_xact_lock(hashtext('payment_refund_${dbJob.paymentId}'))`);
+          }
+
           const currentPayment = await client.payment.findUnique({
             where: { id: dbJob.paymentId },
-            select: { authorizedPrintAttempts: true, legacyAttemptsUnknown: true }
+            select: { status: true, authorizedPrintAttempts: true, legacyAttemptsUnknown: true }
           });
-          if (currentPayment?.legacyAttemptsUnknown) {
+          if (!currentPayment || currentPayment.status !== 'SUCCESS') {
+            const err = new Error(`Payment transaction ${dbJob.paymentId} is not confirmed as SUCCESS.`);
+            err.code = 'PAYMENT_NOT_CONFIRMED';
+            throw err;
+          }
+          if (currentPayment.legacyAttemptsUnknown) {
             const err = new Error(`Payment transaction ${dbJob.paymentId} has unverified legacy attempt history.`);
             err.code = 'LEGACY_ATTEMPTS_EXHAUSTED';
             throw err;
           }
-          if ((currentPayment?.authorizedPrintAttempts ?? 0) > MAX_PRINT_ATTEMPTS) {
+          if ((currentPayment.authorizedPrintAttempts ?? 0) >= MAX_PRINT_ATTEMPTS) {
             const err = new Error(`Maximum ${MAX_PRINT_ATTEMPTS} print attempts exceeded for payment transaction ${dbJob.paymentId}. Total attempts: ${currentPayment.authorizedPrintAttempts}.`);
             err.code = 'MAX_PRINT_ATTEMPTS_EXCEEDED';
             err.attempts = currentPayment.authorizedPrintAttempts;
+            err.maxAttempts = MAX_PRINT_ATTEMPTS;
+            throw err;
+          }
+
+          const activeRefund = await client.refund.findFirst({
+            where: {
+              paymentId: dbJob.paymentId,
+              status: { in: ['SUCCESS', 'PROCESSING', 'PENDING'] }
+            }
+          });
+          if (activeRefund) {
+            const err = new Error(`Payment transaction ${dbJob.paymentId} has an active or completed refund.`);
+            err.code = 'PAYMENT_ALREADY_REFUNDED';
+            throw err;
+          }
+
+          const payRes = await client.payment.updateMany({
+            where: {
+              id: dbJob.paymentId,
+              status: 'SUCCESS',
+              authorizedPrintAttempts: { lt: MAX_PRINT_ATTEMPTS },
+              legacyAttemptsUnknown: false
+            },
+            data: {
+              authorizedPrintAttempts: { increment: 1 }
+            }
+          });
+          if (payRes.count === 0) {
+            const freshPayment = await client.payment.findUnique({
+              where: { id: dbJob.paymentId },
+              select: { authorizedPrintAttempts: true, legacyAttemptsUnknown: true }
+            });
+            if (freshPayment?.legacyAttemptsUnknown) {
+              const err = new Error(`Payment transaction ${dbJob.paymentId} has unverified legacy attempt history.`);
+              err.code = 'LEGACY_ATTEMPTS_EXHAUSTED';
+              throw err;
+            }
+            const attempts = freshPayment?.authorizedPrintAttempts ?? MAX_PRINT_ATTEMPTS;
+            const err = new Error(`Maximum ${MAX_PRINT_ATTEMPTS} print attempts exceeded for payment transaction ${dbJob.paymentId}. Total attempts: ${attempts}.`);
+            err.code = 'MAX_PRINT_ATTEMPTS_EXCEEDED';
+            err.attempts = attempts;
             err.maxAttempts = MAX_PRINT_ATTEMPTS;
             throw err;
           }
@@ -389,6 +438,14 @@ const processJob = async (shortId, options = {}) => {
           message: resErr.message,
           attempts: MAX_PRINT_ATTEMPTS,
           maxAttempts: MAX_PRINT_ATTEMPTS
+        };
+      }
+      if (resErr.code === 'PAYMENT_NOT_CONFIRMED' || resErr.code === 'PAYMENT_ALREADY_REFUNDED') {
+        console.warn(`Job ${shortId}: authorized retry blocked [${resErr.code}]: ${resErr.message}`);
+        return {
+          success: false,
+          code: resErr.code,
+          message: resErr.message
         };
       }
       if (resErr.code === 'DISPATCH_CLAIM_FAILED') {

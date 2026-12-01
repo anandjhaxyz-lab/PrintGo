@@ -222,38 +222,9 @@ router.post('/dispatch-job', restrictTo('SUPERADMIN'), async (req, res, next) =>
               throw err;
             }
 
-            // Atomically reserve 1 attempt on Payment record inside transaction before commit
-            const payRes = await tx.payment.updateMany({
-              where: {
-                id: existingJob.paymentId,
-                status: 'SUCCESS',
-                authorizedPrintAttempts: { lt: maxAttempts },
-                legacyAttemptsUnknown: false
-              },
-              data: {
-                authorizedPrintAttempts: { increment: 1 }
-              }
-            });
-
-            if (payRes.count === 0) {
-              const freshPayment = await tx.payment.findUnique({
-                where: { id: existingJob.paymentId },
-                select: { authorizedPrintAttempts: true, legacyAttemptsUnknown: true }
-              });
-              if (freshPayment?.legacyAttemptsUnknown) {
-                const err = new Error(`Payment transaction ${existingJob.paymentId} has unverified legacy attempt history.`);
-                err.code = 'LEGACY_ATTEMPTS_EXHAUSTED';
-                err.statusCode = 409;
-                throw err;
-              }
-              const attempts = freshPayment?.authorizedPrintAttempts ?? maxAttempts;
-              const err = new Error(`Maximum ${maxAttempts} print attempts exceeded for payment transaction ${existingJob.paymentId}. Total attempts: ${attempts}.`);
-              err.code = 'MAX_PRINT_ATTEMPTS_EXCEEDED';
-              err.statusCode = 409;
-              err.attempts = attempts;
-              err.maxAttempts = maxAttempts;
-              throw err;
-            }
+            // Do not consume the Payment attempt here. The queue transaction reserves
+            // it atomically with the WAITING -> PRINTING claim. If dispatch cannot
+            // claim the job, neither counter should advance.
           }
 
           // 1. Conditional atomic update with expected previous status
