@@ -1,10 +1,10 @@
-﻿## Relationship to PR #19 and change scope
+## Relationship to PR #19 and change scope
 
 This is the safety follow-up for [PR #19](https://github.com/anandjhaxyz-lab/PrintGo/pull/19), targeting branch fix/multi-printer-release-blockers.
 
-**Last verified remote PR snapshot (2026-12-01):** 18 commits, 35 changed files, 9,616 additions, and 182 deletions. Remote PR head: `fe7d181a25183fdd2675acc67ad473cae26ed393`. These figures describe the remote PR only; they do not include the uncommitted local worktree changes.
+**Last verified remote PR snapshot before this migration-history correction (2026-12-01):** 20 commits, 53 changed files, 10,620 additions, and 194 deletions. Remote PR head: `cfa5a832a56bc734184e2ff5dace4934ef4e7bfd`. GitHub Actions run #354 passed all three jobs on that head; this result does not validate the migration-history changes currently being prepared.
 
-The PR base has advanced since its recorded merge base. The last recorded comparison showed the PR one commit behind the base. Reconcile and review that base-branch change before merge; this description update does not rebase or otherwise alter branch history.
+The PR base-branch update was reconciled in merge commit `cfa5a832a56bc734184e2ff5dace4934ef4e7bfd`. The latest verified comparison was 0 commits behind and 20 commits ahead.
 
 ## Summary
 
@@ -12,7 +12,7 @@ Hardens ambiguous physical print outcomes, Cashfree refund idempotency, timer-tr
 
 ## Implementation
 
-### 1. Legacy QR alias safety (Migrations 00019/00020)
+### 1. Legacy QR alias safety (Staging migration identities 20261127000017 / 20261128000018)
 - Adds a permanent, audited LegacyPrinterQrBinding from a historical machine-level QR to one exact approved physical PrinterDevice.
 - Only SUPERADMIN can approve or revoke, with a mandatory operator reason; revoked bindings remain tombstones and cannot be rebound.
 - Approval accepts only an unbound legacy QR or its exact same-machine Phase 1 discovery placeholder, and never overrides a real child-device QR.
@@ -60,21 +60,21 @@ EOX_UniversalPrintAgent_Running.
 
 ## Database migration and legacy behavior
 
-Includes five migrations, in Prisma order:
+Includes five migrations, ordered by their complete timestamped names:
 
-1. 20261120000017_add_printjob_print_attempts
-2. 20261121000018_add_printjob_reserved_for_retry
-3. 20261127000019_legacy_printer_qr_bindings
-4. 20261128000020_legacy_printer_qr_binding_restrict_delete_actions
-5. 20261201000021_add_up02_backfill_indexes
+1. `20261120000017_add_printjob_print_attempts`
+2. `20261121000018_add_printjob_reserved_for_retry`
+3. `20261127000017_legacy_printer_qr_bindings`
+4. `20261128000018_legacy_printer_qr_binding_restrict_delete_actions`
+5. `20261201000021_add_up02_backfill_indexes`
 
-Historical migrations 00017/00018 add UP-02 attempt counters/backfill and reservedForRetry. Migrations 00019/00020 establish and restrict legacy printer QR bindings. Migration 00021 adds the UP-02 supporting indexes. See docs/AMBIGUOUS_PRINT_AND_REFUND_SAFETY_SPECIFICATION.md for the status-by-status backfill behavior and rollout safeguards.
+The Legacy QR migration names above (items 3 and 4) are already present in Render Staging history from earlier work. This PR preserves the exact original SQL bytes and checksums so Prisma can recognize and skip those already-applied migrations. Their numeric suffixes repeat 00017/00018 used by the earlier UP-02 migrations; the full timestamped names are unique and define the migration order. UP-02 migrations 1 and 2 and index migration 5 have not been applied to Staging or Production. See docs/AMBIGUOUS_PRINT_AND_REFUND_SAFETY_SPECIFICATION.md for the backfill behavior and rollout safeguards.
 
-**None of these five migrations has been applied to Staging or Production by this PR.** Migration execution and rollout require separate review, backup verification, and explicit authorization.
+**No Staging or Production migration was executed by this PR.** Any pending migration requires a separate review, backup verification, and explicit authorization.
 
 ## Verification
 
-- GitHub Actions run #46658214481 for remote PR head `fe7d181a25183fdd2675acc67ad473cae26ed393`: **passed**. This CI result predates the current uncommitted local worktree changes and does not validate them.
+- GitHub Actions run #46680251874 (#354) for head `cfa5a832a56bc734184e2ff5dace4934ef4e7bfd`: **passed**, with all three jobs successful. This result predates the migration-history correction described in this document and does not validate that correction; a fresh CI run is required after commit/push.
   - Backend Tests & PostgreSQL Integration: PASS
   - UP-02 PostgreSQL concurrency/recovery: PASS
   - Concurrent Refund Retry Integration: PASS
@@ -94,20 +94,22 @@ Historical migrations 00017/00018 add UP-02 attempt counters/backfill and reserv
 - Benchmark timings are not a Production estimate: the dataset was synthetic, local, and had no concurrent application write load. Production row counts, data distribution, lock wait, WAL impact, and maintenance-window duration remain unverified.
 - Historical local regression: refund/ambiguous-print/job-resolution backend suites 7/7 suites, 76/76 tests passed; frontend 5/5 files, 39/39 tests and Vite production build passed; Windows Agent 10/10 suites, 119/119 tests passed. Frontend npm install reported 13 vulnerabilities (1 moderate, 11 high, 1 critical); Agent install reported 16 vulnerabilities (10 moderate, 5 high, 1 critical). No audit fix was applied.
 - Latest Client PC verification (DESKTOP-QB6Q3BC, 2026-12-01): isolated PostgreSQL 16 at 127.0.0.1:5433 reports 22 migrations found, 22 successful, schema up to date. `pr19_up02_postgresql_concurrency.test.js` passed 20/20 on that database. The historical UP-02 backfill fixture using the checked-in 00017, 00018 and 00021 migrations passed and rolled back its synthetic schema. Legacy QR alias and UP-02 contract tests passed 8 suites / 41 tests; Phase 3 Admin QR integration passed 10/10; Phase 4 Customer Mobile QR flow passed 22/22.
+- PR #20 migration-history parity preflight (2026-12-01): a separate local PostgreSQL 18.7 clone restored from the validated 2026-12-01 Staging archive retained all 19 Staging migration-ledger entries and exact checksums for both Legacy QR migrations. Prisma 5.22.0 found 22 migration directories and exactly three pending migrations: UP-02 attempt counters, UP-02 retry reservation, and UP-02 supporting indexes. This confirms the renamed Legacy QR migrations are recognized as already applied. The isolated migrate deploy execution rehearsal was not completed; no Staging or Production migration was run.
+- After preserving the Staging migration paths, Prisma schema validation passed and Legacy QR / Phase 2 QR regression tests passed 8 suites, 56 tests, 0 failures. `git diff --check`: PASS.
 - A clean final PostgreSQL archive was restored into a separate verification database. All 31 public-table row counts matched, all 22 migration-ledger records matched, and public index/constraint counts matched (118 indexes / 336 constraints). The final backup SHA-256 is `8104623A708C07A52A7B4CB00200FEA26EF8A10E17642CC58ED3BA1B6DAD814A`.
 - Windows-only local limitation: the 12-suite backend core group reported 11 suites / 302 tests passed and one failure in `advertisement_repair_and_safety.test.js` because Windows resolves `/var/data` against a local drive, causing the Linux persistent-storage assertion to see an existing path. This is environment-specific and remains pending confirmation from GitHub Actions on its Linux runner; it is not reported as a pass.
-- No Staging/Production database, live Cashfree gateway, physical printer, Agent deployment, or service deployment was used.
+- Staging was queried read-only for migration history, schema and aggregate row counts. No Staging/Production database writes or migrations, live Cashfree gateway requests, physical printer actions, Agent deployment, or service deployment occurred.
 ## Operational risks and remaining release gates
 
 - Physical compatibility certification on the client's Hyderabad Windows PC remains pending.
 - Spooler queue clearance proves only that the spooler has cleared the job; it does not prove mechanical paper pickup/ejection or successful ink/toner transfer.
 - Review the conservative FAILED-job lockout policy with Product/Operations. Separately validate historical migration 00017 performance and operational impact against a representative isolated copy of the target database before rollout.
-- Reconcile the one-commit base-branch advance and review the full PR diff before merge.
+- Base-branch reconciliation is complete. Review the final migration-history diff and confirm the isolated Prisma deploy rehearsal before merge.
 - Staging/Production migration, service rollout, Agent installation/update, and customer printing require separate review and explicit authorization.
 - No Staging or Production environment was modified during this work.
 
 ## Review boundary
 
 - Draft for review only; PR remains a draft.
-- Do not merge until code review, CI, all five migration reviews, base-branch reconciliation, Windows Agent deployment review, Product/Operations review of the legacy FAILED-job lockout policy, and Hyderabad physical certification are explicitly completed and approved.
+- Do not merge until code review, CI, all five migration reviews, Staging migration-history parity review, Windows Agent deployment review, Product/Operations review of the legacy FAILED-job lockout policy, and Hyderabad physical certification are explicitly completed and approved.
 - This PR does not authorize database migration, deployment, live Cashfree operations, customer printing, or Production changes.

@@ -79,17 +79,17 @@ The implementation is verified by comprehensive unit and database integration te
 
 ## 6. Legacy QR alias and UP-02 migrations
 
-### 6.0 Migrations 00019/00020 - audited legacy QR to physical-printer binding
+### 6.0 Historical Staging migrations - audited legacy QR to physical-printer binding
 
-Migration 20261127000019_legacy_printer_qr_bindings creates LegacyPrinterQrBinding. Each record links one existing machine-level PrinterQr to one exact PrinterDevice and stores the approval/revocation status, operator reason, approver identity, timestamps, and revocation reason. A unique constraint on printerQrId preserves one permanent binding record per legacy QR, including a revoked tombstone.
+Migration `20261127000017_legacy_printer_qr_bindings` creates LegacyPrinterQrBinding. Each record links one existing machine-level PrinterQr to one exact PrinterDevice and stores the approval/revocation status, operator reason, approver identity, timestamps, and revocation reason. A unique constraint on printerQrId preserves one permanent binding record per legacy QR, including a revoked tombstone.
 
 The binding is not created automatically and does not rewrite existing PrinterQr or Session rows. Only SUPERADMIN may approve or revoke a binding, with a non-whitespace reason of at least 10 characters. Approval is limited to an unbound machine-level QR or its exact same-machine Phase 1 DISCOVERY_REQUIRED default placeholder, and to a target PrinterDevice that is on the same Machine, ACTIVE, approved, and bound to an exact Windows queue. It cannot override an already mapped real child-device QR. Revocation is terminal; the row remains as an audit tombstone and the same QR cannot be rebound. A replacement/new QR is required.
 
 Customer metadata and session resolution use only an explicitly ACTIVE, validated binding. The resolved session and signed mobile token are bound to the target printerDeviceId; availability is read from that exact device. Missing, stale, invalid, revoked, or ambiguous binding/telemetry fails closed and must not fall back to a different printer.
 
-Migration 20261128000020_legacy_printer_qr_binding_restrict_delete_actions replaces the three foreign-key delete actions with RESTRICT. The Prisma model must remain aligned with this final state. These restrictions preserve the approval/revocation tombstone and prevent silent remapping through deletion of the QR, Machine, or PrinterDevice.
+Migration `20261128000018_legacy_printer_qr_binding_restrict_delete_actions` replaces the three foreign-key delete actions with RESTRICT. The Prisma model must remain aligned with this final state. These restrictions preserve the approval/revocation tombstone and prevent silent remapping through deletion of the QR, Machine, or PrinterDevice.
 
-Legacy alias activation remains gated by ENABLE_MULTI_PRINTER_DISPATCH. No existing QR mapping is automatically approved or changed by these migrations.
+Legacy alias activation remains gated by ENABLE_MULTI_PRINTER_DISPATCH. No existing QR mapping is automatically approved or changed by these migrations. The two migration identities and SQL files above are already present in Render Staging history; this candidate preserves their exact names and bytes so Prisma can recognize them as applied instead of attempting to recreate the table. Their suffixes repeat `00017` and `00018` used by earlier UP-02 migrations, but the full timestamped migration names are distinct.
 
 ## 6.1 UP-02 Attempt Accounting Migrations
 
@@ -129,7 +129,7 @@ When the authorized retry is dispatched, the queue transaction reserves the Paym
 1. Review all five migration files and the backfill impact against a representative, isolated copy of the target database.
 2. Confirm the deployed application code includes the LegacyPrinterQrBinding model, SUPERADMIN approval/revocation routes, QR/session resolution and per-device telemetry path, plus all UP-02 attempt fields and reservedForRetry.
 3. Take and verify a restorable database backup immediately before any approved migration.
-4. Apply migrations in Prisma order: historical 00017 (UP-02 attempt counters and conservative backfill), historical 00018 (UP-02 reservedForRetry), 00019 (LegacyPrinterQrBinding), 00020 (restrictive LegacyPrinterQrBinding foreign-key actions), and 00021 (UP-02 supporting indexes). Verify the resulting schema and representative row counts/backfill values.
+4. Apply migrations in full timestamp order: `20261120000017_add_printjob_print_attempts`; `20261121000018_add_printjob_reserved_for_retry`; `20261127000017_legacy_printer_qr_bindings`; `20261128000018_legacy_printer_qr_binding_restrict_delete_actions`; and `20261201000021_add_up02_backfill_indexes`. On databases where the two Legacy QR migrations are already recorded as applied, verify their exact checksums and let Prisma skip them; do not replay or rename those applied migrations. Verify the resulting UP-02 schema and representative row counts/backfill values.
 5. Deploy the matching backend and Agent release only under a separately approved rollout plan.
 6. Keep unresolved legacy jobs fail-closed; do not manually reset counters or uncertainty flags to bypass the migration's safety policy. Verify the reconciler's payment-level >= 3 guard and ensure refused direct dispatch results are recorded as skipped rather than dispatched.
 

@@ -12,7 +12,7 @@ Integrated the approved legacy machine-level QR alias feature into this candidat
 ## Integrated changes
 
 - Added LegacyPrinterQrBinding Prisma model and reverse relations on Machine, PrinterDevice, and PrinterQr.
-- Added migration 20261127000019_legacy_printer_qr_bindings.
+- Initially integrated the alias feature under a candidate-only migration path; after Staging history reconciliation, the current PR preserves the previously applied Staging migration identity documented in the addendum below.
 - Added SUPERADMIN-only approve and audited revoke service/controller routes.
 - Revocation is terminal for a QR binding; the unique row remains as a tombstone and the same QR cannot be rebound. A replacement/new QR is required.
 - Added public metadata and customer session resolution for explicitly approved aliases.
@@ -45,7 +45,7 @@ Integrated the approved legacy machine-level QR alias feature into this candidat
 ## Disposable PostgreSQL follow-up — 2026-11-27
 
 - A fresh PostgreSQL 16 cluster was created exclusively for local testing, bound to `127.0.0.1:5433`, database `printgo_disposable_target`.
-- All 18 candidate migrations, including `20261127000019_legacy_printer_qr_bindings`, applied successfully after removing a UTF-8 BOM at the start of the candidate migration SQL. SQL statements were otherwise unchanged.
+- At the time of this isolated candidate run, 18 candidate migrations applied successfully after removing a UTF-8 BOM from the then-current candidate migration SQL. This historical run predates the Staging migration-history reconciliation below and is not evidence that the obsolete candidate-only migration path should be applied to Staging.
 - Phase 3 Admin Dashboard QR integration: **10 passed, 0 failed**. The suite's cleanup completed successfully.
 - Phase 4 Customer Mobile QR flow: **not run**. The host safety layer blocked the test execution request before the process started; no Phase 4 test result is claimed.
 - Disposable PostgreSQL was stopped. Its data directory, temporary credentials, generated Prisma client, temporary junction, schema copy, and test logs were removed. Port 5433 has no listener.
@@ -71,3 +71,14 @@ Integrated the approved legacy machine-level QR alias feature into this candidat
 - Added regression test proving a legacy alias cannot override an already-approved device-bound QR.
 - Final targeted verification: 12 suites, 95 tests passed, 0 failed; Prisma schema valid; changed JS syntax checks passed; git diff --check passed.
 - Test execution touched only the isolated worktree and test logs; generated log changes were restored. No staging/production DB, QR records, Agent, physical printer, payment config, or deployment were touched. No commit or push.
+
+## PR #20 Staging migration-history compatibility addendum - 2026-12-01
+
+A read-only audit of Render Staging found that the LegacyPrinterQrBinding table and its final RESTRICT foreign keys already exist. The Staging `_prisma_migrations` ledger records these exact applied identities:
+
+- `20261127000017_legacy_printer_qr_bindings` — SHA-256 `37911e2face92a30cd436c0d3c992d600edf8bb37e06337998d3dcaa9b1448f8`
+- `20261128000018_legacy_printer_qr_binding_restrict_delete_actions` — SHA-256 `e061779c825a6842e9f2dfcbbb5177adc80f4dd456be9bba44fdf18dcda2e027`
+
+The PR #20 candidate now retains both original directory names and exact migration file bytes. The duplicate candidate-only names previously used for these changes (`20261127000019...` and `20261128000020...`) were removed. The legacy QR contract test and release specification were updated to use the preserved historical identities.
+
+A read-only Prisma 5.22.0 status preflight against a separate local PostgreSQL 18.7 clone of the validated 2026-12-01 Staging backup found 22 local migration directories, 19 applied ledger entries, and exactly three pending migrations: UP-02 attempt counters, UP-02 retry reservation, and UP-02 supporting indexes. Both historical Legacy QR migrations were recognized as applied with their exact recorded checksums. The isolated `migrate deploy` execution rehearsal was not completed, so deployment ordering is not yet certified. This compatibility change remains source-only: no Render database, migration ledger, service, or connection setting was modified.

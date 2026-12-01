@@ -1,6 +1,6 @@
 const fs = require('fs');
 const path = require('path');
-const migration = fs.readFileSync(path.join(__dirname, '../../prisma/migrations/20261127000019_legacy_printer_qr_bindings/migration.sql'), 'utf8');
+const migration = fs.readFileSync(path.join(__dirname, '../../prisma/migrations/20261127000017_legacy_printer_qr_bindings/migration.sql'), 'utf8');
 describe('legacy QR migration SQL contract (static isolated)', () => {
   test('creates binding table with required identity and audit fields', () => {
     for (const field of ['printerQrId','machineId','printerDeviceId','status','reason','approvedAt','approvedBy','revokedAt','revokedBy','revokedReason']) {
@@ -27,7 +27,7 @@ describe('legacy QR migration SQL contract (static isolated)', () => {
 describe('legacy QR runtime integration contract (static)', () => {
   const service = fs.readFileSync(path.join(__dirname, '../../src/services/printerQr.service.js'), 'utf8');
   const schema = fs.readFileSync(path.join(__dirname, '../../prisma/schema.prisma'), 'utf8');
-  const restrictiveMigration = fs.readFileSync(path.join(__dirname, '../../prisma/migrations/20261128000020_legacy_printer_qr_binding_restrict_delete_actions/migration.sql'), 'utf8');
+  const restrictiveMigration = fs.readFileSync(path.join(__dirname, '../../prisma/migrations/20261128000018_legacy_printer_qr_binding_restrict_delete_actions/migration.sql'), 'utf8');
   test('schema and follow-up migration both preserve binding tombstones', () => {
     expect(restrictiveMigration).toContain('ON DELETE RESTRICT');
     expect((restrictiveMigration.match(/ON DELETE RESTRICT/g) || []).length).toBe(3);
