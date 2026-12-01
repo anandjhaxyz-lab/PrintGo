@@ -4,6 +4,8 @@ process.env.QUEUE_REDIS_REQUIRED = 'false';
 jest.mock('../src/utils/prisma', () => ({
   printJob: {
     findUnique: jest.fn(),
+    findMany: jest.fn(),
+    update: jest.fn(),
     updateMany: jest.fn()
   },
   printHistory: { create: jest.fn() },
@@ -23,10 +25,12 @@ jest.mock('../src/utils/stateMachine', () => ({
 jest.mock('../src/modules/payments/payments.service', () => ({
   refundPayment: jest.fn().mockResolvedValue({ status: 'REFUNDED' })
 }));
+jest.mock('../src/services/refund.service', () => ({ createRefund: jest.fn().mockResolvedValue({ status: 'PROCESSING' }) }));
 
 const prisma = require('../src/utils/prisma');
 const queueService = require('../src/services/queueService');
 const paymentsService = require('../src/modules/payments/payments.service');
+const refundService = require('../src/services/refund.service');
 
 const makeDeviceJob = (overrides = {}) => ({
   id: 'db-job-1',
@@ -71,6 +75,8 @@ describe('Backend device-bound PrintJob dispatch gate', () => {
     jest.clearAllMocks();
     process.env.ENABLE_MULTI_PRINTER_DISPATCH = 'true';
     prisma.printJob.updateMany.mockResolvedValue({ count: 1 });
+    prisma.printJob.update.mockResolvedValue({ status: 'FAILED' });
+    prisma.printJob.findMany.mockResolvedValue([]);
     prisma.printHistory.create.mockResolvedValue({ id: 'history-1' });
     prisma.refund.findFirst.mockResolvedValue(null);
     prisma.refund.create.mockResolvedValue({ id: 'refund-failed-1', status: 'FAILED' });
@@ -350,5 +356,35 @@ describe('Backend device-bound PrintJob dispatch gate', () => {
 
     // Physical print job was blocked
     expect(room.emit).not.toHaveBeenCalledWith('physical_print_job', expect.any(Object));
+  });
+
+  test('does not create gateway FAILED refund or reconciliation records for cash dispatch-refusal failures', async () => {
+    process.env.ENABLE_MULTI_PRINTER_DISPATCH = 'false';
+    paymentsService.refundPayment.mockRejectedValueOnce(new Error('Cash-at-counter payments cannot be refunded through Cashfree.'));
+
+    const job = makeDeviceJob({
+      paymentId: 'cash-payment-dispatch-refusal',
+      paymentMode: 'CASH_AT_COUNTER',
+      payment: {
+        id: 'cash-payment-dispatch-refusal',
+        amount: 2,
+        currency: 'INR',
+        status: 'SUCCESS',
+        paymentMethod: 'cash',
+        paymentGroup: 'cash',
+        gatewayOrderId: 'cash_order_JOB_DEVICE_001'
+      }
+    });
+    prisma.printJob.findUnique.mockReset().mockResolvedValueOnce(job);
+
+    await queueService.startPrintingProcess(job.shortId, createIo().io);
+
+    expect(paymentsService.refundPayment).toHaveBeenCalledTimes(1);
+    expect(prisma.refund.findFirst).not.toHaveBeenCalled();
+    expect(prisma.refund.create).not.toHaveBeenCalled();
+    expect(prisma.reconciliationRecord.create).not.toHaveBeenCalled();
+    expect(prisma.printJob.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      data: { status: 'CANCELLED' }
+    }));
   });
 });

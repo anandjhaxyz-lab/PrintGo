@@ -17,6 +17,22 @@ const toCents = (amt) => Math.round(Number(amt) * 100);
 const fromCents = (cents) => Math.round(cents) / 100;
 
 /**
+ * Cash collected at the counter is not a Cashfree gateway payment.
+ * Treat every reliable cash marker as a hard gateway-refund exclusion.
+ */
+const isCashPayment = (payment) => {
+  const paymentMethod = String(payment?.paymentMethod || '').trim().toLowerCase();
+  const paymentGroup = String(payment?.paymentGroup || '').trim().toLowerCase();
+  const gatewayOrderId = String(payment?.gatewayOrderId || '').trim().toLowerCase();
+  const hasCashJobMode = (payment?.printJobs || []).some(
+    job => String(job?.paymentMode || '').trim().toUpperCase() === 'CASH_AT_COUNTER'
+  );
+
+  return paymentMethod === 'cash' || paymentGroup === 'cash' ||
+    gatewayOrderId.startsWith('cash_order_') || hasCashJobMode;
+};
+
+/**
  * Initiates a full or partial refund against a verified payment.
  * Enforces transaction-level advisory locks to eliminate concurrency race conditions.
  */
@@ -81,6 +97,13 @@ const createRefund = async (params) => {
   if (isDemo) {
     logger.warn(`Security alert: Attempted financial refund against simulated demo payment ${payment.id}`);
     throw new AppError('Demo/simulated payments cannot be processed through real financial refund channels', 400);
+  }
+
+  // Cash payments require a separate operator-confirmed cash-return workflow.
+  // Never create a gateway refund record or call Cashfree for counter cash.
+  if (isCashPayment(payment)) {
+    logger.warn(`Cash refund blocked from Cashfree gateway path for payment ${payment.id}`);
+    throw new AppError('Cash-at-counter payments cannot be refunded through Cashfree. Use the separately authorized cash-return process.', 400);
   }
 
   // 4. Safe Decimal Balance Calculation

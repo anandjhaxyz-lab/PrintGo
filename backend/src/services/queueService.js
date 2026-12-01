@@ -80,6 +80,15 @@ const failBlockedDeviceDispatch = async (job, expectedStatus, code, reason) => {
       );
     } catch (refundError) {
       console.error(`Job ${job.shortId}: automatic refund failed after dispatch refusal:`, refundError.message);
+      const paymentMethod = String(job.payment?.paymentMethod || '').trim().toLowerCase();
+      const paymentGroup = String(job.payment?.paymentGroup || '').trim().toLowerCase();
+      const gatewayOrderId = String(job.payment?.gatewayOrderId || '').trim().toLowerCase();
+      const isCashAtCounter = String(job.paymentMode || '').trim().toUpperCase() === 'CASH_AT_COUNTER' ||
+        paymentMethod === 'cash' || paymentGroup === 'cash' || gatewayOrderId.startsWith('cash_order_');
+      if (isCashAtCounter) {
+        console.warn(`Job ${job.shortId}: skipped failed gateway-refund and reconciliation records because this is a cash-at-counter payment; operator cash-return confirmation is separate.`);
+        return false;
+      }
       try {
         const idempotencyKey = `device_dispatch_blocked_${job.id}_${job.paymentId}`;
         const existingFailed = await prisma.refund.findFirst({
