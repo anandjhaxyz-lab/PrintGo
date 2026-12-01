@@ -115,7 +115,7 @@ The Payment counter is backfilled from the sum of its PrintJobs' printAttempts, 
 
 The implementation uses the conservative behavior described above: all pre-existing FAILED PrintJobs matching the migration predicate remain exhausted (printAttempts = 3) and fail-closed (legacyAttemptsUnknown = true), including rows without a PrintHistory record. The implementation must not introduce an automatic retry exception or reset these counters/flags.
 
-This documents the current implementation policy; it does not record explicit Product/Operations acceptance or deployment approval. Production rollout still requires the representative-database performance review, backup/restore verification, migration review, and separate explicit authorization described below.
+The requesting stakeholder explicitly approved this conservative FAILED-job lockout policy on 2026-12-01; the decision is recorded in docs/UP02_FAILED_JOB_POLICY_DECISION_2026-12-01.md. This records approval from the current work conversation but does not independently verify corporate role or delegated Product/Operations authority; any separate role-specific sign-off required by release governance remains outstanding. This policy approval is not deployment approval. Production rollout still requires the representative-database performance review, backup/restore verification, migration review, and separate explicit authorization described below.
 ### 6.2 Historical migration 00018 - retry reservation ownership
 
 The immutable historical migration 20261121000018_add_printjob_reserved_for_retry adds PrintJob.reservedForRetry BOOLEAN NOT NULL DEFAULT false.

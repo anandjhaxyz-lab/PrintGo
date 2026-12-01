@@ -2,9 +2,7 @@
 
 This is the safety follow-up for [PR #19](https://github.com/anandjhaxyz-lab/PrintGo/pull/19), targeting branch fix/multi-printer-release-blockers.
 
-**Last verified remote PR snapshot before this migration-history correction (2026-12-01):** 20 commits, 53 changed files, 10,620 additions, and 194 deletions. Remote PR head: `cfa5a832a56bc734184e2ff5dace4934ef4e7bfd`. GitHub Actions run #354 passed all three jobs on that head; this result does not validate the migration-history changes currently being prepared.
-
-The PR base-branch update was reconciled in merge commit `cfa5a832a56bc734184e2ff5dace4934ef4e7bfd`. The latest verified comparison was 0 commits behind and 20 commits ahead.
+**Current verified remote PR snapshot (2026-12-01):** PR #20 is open, draft, unmerged, and reported mergeable. The current head is `0e5494960c18b351553a32e04f8ac2931617a232`; the base head is `811f24f252039698bed521d47b62511a9dd527cc`. The PR has 22 commits and 54 changed files; no formal reviews or review threads are recorded. GitHub Actions run #356 completed successfully on this exact head, with all three jobs passing. The PR remains a draft.
 
 ## Summary
 
@@ -74,12 +72,10 @@ The Legacy QR migration names above (items 4 and 5) are already present in Rende
 
 ## Verification
 
-- GitHub Actions run #46685446015 (#355) for head `a922e92bd948694ffe67d5c335f61bcc6256e2e4`: **passed**, with all three jobs successful. This result predates the pre-backfill index reordering described here and does not validate the new migration order; fresh CI is required after commit/push.
-  - Backend Tests & PostgreSQL Integration: PASS
-  - UP-02 PostgreSQL concurrency/recovery: PASS
-  - Concurrent Refund Retry Integration: PASS
-  - Printer Agent Fleet & Journal: PASS
+- GitHub Actions run #46689348553 (#356) for head `0e5494960c18b351553a32e04f8ac2931617a232`: **passed**, with all three jobs successful on the current commit.
+  - Printer Agent Fleet & Journal Tests: PASS
   - Frontend Tests (38) and Production Build: PASS
+  - Backend Tests & PostgreSQL Integration: PASS, including the migration-chain fixture, UP-02 PostgreSQL transaction-wide concurrency, refund concurrency, QR integration, and queue recovery suites
 - Corrected PostgreSQL recovery fixtures align with the atomic WAITING -> PRINTING attempt reservation behavior.
 - Cashfree gateway behavior was tested with mocks; no live gateway request is claimed here.
 - CI and software tests do not certify physical printer hardware behavior.
@@ -90,7 +86,7 @@ The Legacy QR migration names above (items 4 and 5) are already present in Rende
 - The historical 00017 backfill remains unchanged to preserve migration immutability. Pre-backfill migration 00016 creates only the supporting indexes before the historical counter backfill; it does not change or replay migration 00017.
 - Historical migration 00018 already adds reservedForRetry with NOT NULL DEFAULT false; no duplicate migration is needed.
 - Reproducible PostgreSQL 16 synthetic benchmark using the exact checked-in SQL and 25,000 Payment / 100,000 PrintJob / 25,000 PrintHistory rows: with no supporting indexes, the Payment synchronization remained CPU-active and was cancelled after 90.137 s (no lock wait observed). With the exact pre-backfill migration 00016 applied before exact migrations 00017/00018, the Payment synchronization completed in 1.481 s; index builds took 0.146 s and 0.441 s. All backfill assertions passed and the transaction was rolled back. The no-index run did not complete, so no full unindexed migration time is claimed. See `docs/UP02_PREBACKFILL_INDEX_PERFORMANCE_REVIEW_2026-12-01.md` for methodology and limits.
-- The synthetic run observed 40,000 of 40,000 FAILED jobs marked legacy-unknown, confirming the intentionally broad retry lockout. This is the current implementation policy: pre-existing FAILED jobs remain non-retryable even when PrintHistory is absent. This documentation does not record explicit Product/Operations acceptance or deployment approval; any such sign-off remains a separate release gate.
+- The synthetic run observed 40,000 of 40,000 FAILED jobs marked legacy-unknown, confirming the intentionally broad retry lockout. This is the current implementation policy: pre-existing FAILED jobs remain non-retryable even when PrintHistory is absent. A stakeholder explicitly approved the conservative FAILED-job lockout policy on 2026-12-01; see docs/UP02_FAILED_JOB_POLICY_DECISION_2026-12-01.md. This records the decision in the current work conversation but does not independently verify corporate role or delegated Product/Operations authority. Any separate role-specific sign-off required by release governance remains outstanding.
 - Benchmark timings are not a Production estimate: the dataset was synthetic, local, and had no concurrent application write load. Render Staging has only 10 PrintJobs, 10 Payments and 11 PrintHistory rows; it is not representative of Production. Production row counts, data distribution, lock wait, WAL impact, and maintenance-window duration remain unverified.
 - Historical local regression: refund/ambiguous-print/job-resolution backend suites 7/7 suites, 76/76 tests passed; frontend 5/5 files, 39/39 tests and Vite production build passed; Windows Agent 10/10 suites, 119/119 tests passed. Frontend npm install reported 13 vulnerabilities (1 moderate, 11 high, 1 critical); Agent install reported 16 vulnerabilities (10 moderate, 5 high, 1 critical). No audit fix was applied.
 - Historical Client PC verification before the pre-backfill index reordering: the isolated PostgreSQL 16 disposable database had 22 migrations applied and `pr19_up02_postgresql_concurrency.test.js` passed 20/20. Those results predate the current migration order and are not the current migration-status proof.
@@ -103,7 +99,7 @@ The Legacy QR migration names above (items 4 and 5) are already present in Rende
 
 - Physical compatibility certification on the client's Hyderabad Windows PC remains pending.
 - Spooler queue clearance proves only that the spooler has cleared the job; it does not prove mechanical paper pickup/ejection or successful ink/toner transfer.
-- Product/Operations must explicitly accept the conservative FAILED-job lockout policy. A representative isolated Production-scale database assessment remains pending; Staging is too small, and the hosted Production restore-test database blocks external access while its IP allowlist is empty. No allowlist was changed.
+- The conservative FAILED-job lockout policy received stakeholder approval on 2026-12-01 (see the decision record). Confirm whether governance requires a separate designated Product/Operations sign-off. A representative isolated Production-scale database assessment remains pending; Staging is too small, and the hosted Production restore-test database blocks external access while its IP allowlist is empty. No allowlist was changed.
 - Base-branch reconciliation is complete. Review the final migration-history and pre-backfill index-ordering diff, then complete an isolated Prisma deploy rehearsal and a representative target-database assessment before merge.
 - Staging/Production migration, service rollout, Agent installation/update, and customer printing require separate review and explicit authorization.
 - No Staging or Production environment was modified during this work.
@@ -111,5 +107,5 @@ The Legacy QR migration names above (items 4 and 5) are already present in Rende
 ## Review boundary
 
 - Draft for review only; PR remains a draft.
-- Do not merge until current-head CI, review of all five migrations including pre-backfill index ordering, isolated Prisma deploy rehearsal, Staging migration-history parity review, representative target-database performance review, Windows Agent deployment review, Product/Operations approval of the FAILED-job lockout policy, and Hyderabad physical certification are explicitly completed and approved.
+- Do not merge until current-head CI, review of all five migrations including pre-backfill index ordering, isolated Prisma deploy rehearsal, Staging migration-history parity review, representative target-database performance review, Windows Agent deployment review, any required role-specific Product/Operations sign-off, and Hyderabad physical certification are explicitly completed and approved.
 - This PR does not authorize database migration, deployment, live Cashfree operations, customer printing, or Production changes.

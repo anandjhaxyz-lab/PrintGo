@@ -57,11 +57,18 @@ All assertions passed: 40,000 of 40,000 synthetic FAILED jobs were marked exhaus
 
 The unindexed run's Payment update was canceled after 90.137 seconds, versus 1.481 seconds with the indexes in place. This is a lower-bound comparison, not a measured full-run speedup. The timing difference justifies creating the indexes before 00017.
 
-## Limitations and remaining gates
+## Performance and data limitations
 
 - The benchmark is synthetic and local. It is not a Production timing estimate.
 - The dataset does not model concurrent application writes, real WAL volume, production hardware, or production row distribution.
 - Staging is too small (10 PrintJobs) to qualify as a representative operational dataset.
 - A representative isolated copy of the target Production database remains required before rollout.
-- Product/Operations must explicitly accept the policy that pre-existing FAILED jobs become exhausted and remain retry-blocked when dispatch history cannot be proven.
+## Policy decision and authorization
+
+On 2026-12-01, the requesting stakeholder explicitly approved proceeding with the conservative FAILED-job lockout policy described in this review. The accepted behavior is that pre-existing FAILED jobs matching the migration predicate become exhausted (printAttempts = 3) and legacy-unknown (legacyAttemptsUnknown = true), so they remain retry-blocked unless handled through the separately audited operator process. No automatic retry exception or counter reset is authorized.
+
+This records the stakeholder's approval in the current work conversation. It does not independently verify the approver's corporate role or delegated Product/Operations authority. Where release governance requires a separate role-specific Product/Operations sign-off, that record must still be obtained. This policy approval does not authorize database migration, deployment, PR merge, or Production changes.
+
+## Remaining gates
+
 - A fresh isolated Prisma migration-deploy rehearsal is still required. No Staging or Production migration/deployment was performed as part of this review.
