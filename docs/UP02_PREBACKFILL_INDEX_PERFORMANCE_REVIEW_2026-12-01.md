@@ -84,4 +84,6 @@ This records the stakeholder's approval in the current work conversation. It doe
 
 ## Remaining gates
 
-- A fresh isolated Prisma migration-deploy rehearsal is still required. No Staging or Production migration/deployment was performed as part of this review.
+- The isolated Prisma upgrade rehearsal on the validated restored Staging backup completed successfully on PostgreSQL 18.7: 19 applied + 3 pending before deploy; all 3 applied; final ledger 22/22 and `prisma migrate status` up to date. Core row counts, UP-02 backfill outcomes, indexes, Legacy QR checksums and RESTRICT foreign keys were verified. See `docs/PR20_STAGING_BACKUP_UPGRADE_REHEARSAL_2026-12-01.md`.
+- A representative isolated Production-scale database assessment remains required; the restored Staging clone contains only 10 PrintJobs and is not Production-scale.
+- Live Staging migration/deployment remains a separate action requiring an immediate approved-window preflight and explicit release authorization. No live Staging or Production migration/deployment was performed.
