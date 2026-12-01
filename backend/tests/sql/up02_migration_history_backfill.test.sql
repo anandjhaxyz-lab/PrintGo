@@ -111,7 +111,7 @@ INSERT INTO "PrintJob" ("id", "shortId", "status", "cost", "paymentId", "created
 -- psql include paths are resolved relative to this fixture file.
 \ir ../../prisma/migrations/20261120000017_add_printjob_print_attempts/migration.sql
 \ir ../../prisma/migrations/20261121000018_add_printjob_reserved_for_retry/migration.sql
-\ir ../../prisma/migrations/20261201000021_add_up02_backfill_indexes/migration.sql
+\ir ../../prisma/migrations/20261120000016_add_up02_backfill_indexes/migration.sql
 -- 4. Execute assertions verifying all backfill outcomes
 DO $assert$
 DECLARE
@@ -198,7 +198,7 @@ BEGIN
     RAISE EXCEPTION 'CRITICAL INVARIANT VIOLATION: Payment found with authorizedPrintAttempts > 3';
   END IF;
 
-  -- Assert 12: supporting indexes are created by additive migration 00021.
+  -- Assert 12: supporting indexes are created before the attempt-counter backfill by migration 00016.
   IF to_regclass('migration_history_test."PrintHistory_printJobId_idx"') IS NULL THEN
     RAISE EXCEPTION 'MIGRATION PERFORMANCE FAILURE: PrintHistory.printJobId supporting index is missing';
   END IF;
@@ -216,7 +216,7 @@ BEGIN
     RAISE EXCEPTION 'MIGRATION SAFETY FAILURE: reservedForRetry = true found on legacy PrintJob rows — only admin retry transaction should set this flag';
   END IF;
 
-  RAISE NOTICE 'PASS: historical UP-02 migrations 00017/00018 and additive indexes 00021 verified across all representative states.';
+  RAISE NOTICE 'PASS: pre-backfill indexes 00016 and historical UP-02 migrations 00017/00018 verified across all representative states.';
 END
 $assert$;
 

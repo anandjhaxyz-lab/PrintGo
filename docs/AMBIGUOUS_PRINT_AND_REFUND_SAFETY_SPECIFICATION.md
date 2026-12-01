@@ -89,7 +89,7 @@ Customer metadata and session resolution use only an explicitly ACTIVE, validate
 
 Migration `20261128000018_legacy_printer_qr_binding_restrict_delete_actions` replaces the three foreign-key delete actions with RESTRICT. The Prisma model must remain aligned with this final state. These restrictions preserve the approval/revocation tombstone and prevent silent remapping through deletion of the QR, Machine, or PrinterDevice.
 
-Legacy alias activation remains gated by ENABLE_MULTI_PRINTER_DISPATCH. No existing QR mapping is automatically approved or changed by these migrations. The two migration identities and SQL files above are already present in Render Staging history; this candidate preserves their exact names and bytes so Prisma can recognize them as applied instead of attempting to recreate the table. Their suffixes repeat `00017` and `00018` used by earlier UP-02 migrations, but the full timestamped migration names are distinct.
+Legacy alias activation remains gated by ENABLE_MULTI_PRINTER_DISPATCH. No existing QR mapping is automatically approved or changed by these migrations. The two migration identities and SQL files above are already present in Render Staging history; this candidate preserves their exact names and bytes so Prisma can recognize them as applied instead of attempting to recreate the table. Some numeric suffixes repeat across different dates (`00016`, `00017`, `00018`); the complete timestamped migration names are unique and define the migration order.
 
 ## 6.1 UP-02 Attempt Accounting Migrations
 
@@ -109,7 +109,7 @@ The backfill is deliberately fail-closed:
 
 **Important operational impact:** for rows already present when the migration runs, createdAt < NOW() will ordinarily be true. Therefore, practically all pre-existing FAILED jobs will be marked exhausted and legacy-unknown, even when no PrintHistory row exists. This intentionally avoids granting an old failed job a fresh attempt when its physical dispatch history cannot be proven. Operators should expect such jobs to remain blocked by the legacy safety gate rather than assume they are retryable.
 
-The Payment counter is backfilled from the sum of its PrintJobs' printAttempts, capped at three. The Payment legacy-unknown flag is set if any related PrintJob has unknown legacy history. The historical migration is preserved unchanged. A separate additive migration, 20261201000021_add_up02_backfill_indexes, creates indexes on PrintHistory.printJobId and PrintJob.paymentId. The Prisma schema declares the same indexes so the migration and model remain aligned.
+The Payment counter is backfilled from the sum of its PrintJobs' printAttempts, capped at three. The Payment legacy-unknown flag is set if any related PrintJob has unknown legacy history. The historical migration is preserved unchanged. A pre-backfill migration, `20261120000016_add_up02_backfill_indexes`, creates indexes on PrintHistory.printJobId and PrintJob.paymentId before migration 00017 runs. This ordering is intentional: without the PrintJob.paymentId index, Payment counter synchronization can repeatedly scan PrintJob. Migration 00017 itself remains unchanged. The Prisma schema declares the same indexes so the migration and model remain aligned.
 
 ### 6.1.1 Legacy FAILED-job policy and approval boundary
 
@@ -126,10 +126,10 @@ When the authorized retry is dispatched, the queue transaction reserves the Paym
 
 ### 6.3 Required rollout order and safety boundary
 
-1. Review all five migration files and the backfill impact against a representative, isolated copy of the target database.
+1. Review all five migration files and the backfill impact against a representative, isolated copy of the target database. Confirm the pre-backfill indexes are created before migration 00017.
 2. Confirm the deployed application code includes the LegacyPrinterQrBinding model, SUPERADMIN approval/revocation routes, QR/session resolution and per-device telemetry path, plus all UP-02 attempt fields and reservedForRetry.
 3. Take and verify a restorable database backup immediately before any approved migration.
-4. Apply migrations in full timestamp order: `20261120000017_add_printjob_print_attempts`; `20261121000018_add_printjob_reserved_for_retry`; `20261127000017_legacy_printer_qr_bindings`; `20261128000018_legacy_printer_qr_binding_restrict_delete_actions`; and `20261201000021_add_up02_backfill_indexes`. On databases where the two Legacy QR migrations are already recorded as applied, verify their exact checksums and let Prisma skip them; do not replay or rename those applied migrations. Verify the resulting UP-02 schema and representative row counts/backfill values.
+4. Apply migrations in full timestamp order: `20261120000016_add_up02_backfill_indexes`; `20261120000017_add_printjob_print_attempts`; `20261121000018_add_printjob_reserved_for_retry`; `20261127000017_legacy_printer_qr_bindings`; and `20261128000018_legacy_printer_qr_binding_restrict_delete_actions`. On databases where the two Legacy QR migrations are already recorded as applied, verify their exact checksums and let Prisma skip them; do not replay or rename those applied migrations. Verify the resulting UP-02 schema and representative row counts/backfill values.
 5. Deploy the matching backend and Agent release only under a separately approved rollout plan.
 6. Keep unresolved legacy jobs fail-closed; do not manually reset counters or uncertainty flags to bypass the migration's safety policy. Verify the reconciler's payment-level >= 3 guard and ensure refused direct dispatch results are recorded as skipped rather than dispatched.
 

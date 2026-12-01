@@ -62,19 +62,19 @@ EOX_UniversalPrintAgent_Running.
 
 Includes five migrations, ordered by their complete timestamped names:
 
-1. `20261120000017_add_printjob_print_attempts`
-2. `20261121000018_add_printjob_reserved_for_retry`
-3. `20261127000017_legacy_printer_qr_bindings`
-4. `20261128000018_legacy_printer_qr_binding_restrict_delete_actions`
-5. `20261201000021_add_up02_backfill_indexes`
+1. `20261120000016_add_up02_backfill_indexes`
+2. `20261120000017_add_printjob_print_attempts`
+3. `20261121000018_add_printjob_reserved_for_retry`
+4. `20261127000017_legacy_printer_qr_bindings`
+5. `20261128000018_legacy_printer_qr_binding_restrict_delete_actions`
 
-The Legacy QR migration names above (items 3 and 4) are already present in Render Staging history from earlier work. This PR preserves the exact original SQL bytes and checksums so Prisma can recognize and skip those already-applied migrations. Their numeric suffixes repeat 00017/00018 used by the earlier UP-02 migrations; the full timestamped names are unique and define the migration order. UP-02 migrations 1 and 2 and index migration 5 have not been applied to Staging or Production. See docs/AMBIGUOUS_PRINT_AND_REFUND_SAFETY_SPECIFICATION.md for the backfill behavior and rollout safeguards.
+The Legacy QR migration names above (items 4 and 5) are already present in Render Staging history from earlier work. This PR preserves their exact original SQL bytes and checksums so Prisma can recognize and skip them. The first three migrations are the UP-02 index, attempt-counter and retry-reservation migrations; they have not been applied to Staging or Production. The supporting indexes deliberately run before the attempt-counter backfill so the Payment aggregation can use `PrintJob.paymentId` rather than repeatedly scan PrintJob. See docs/AMBIGUOUS_PRINT_AND_REFUND_SAFETY_SPECIFICATION.md for the backfill behavior and rollout safeguards.
 
-**No Staging or Production migration was executed by this PR.** Any pending migration requires a separate review, backup verification, and explicit authorization.
+**No Staging or Production migration was executed by this PR.** Any pending migration requires separate review, backup verification, and explicit authorization.
 
 ## Verification
 
-- GitHub Actions run #46680251874 (#354) for head `cfa5a832a56bc734184e2ff5dace4934ef4e7bfd`: **passed**, with all three jobs successful. This result predates the migration-history correction described in this document and does not validate that correction; a fresh CI run is required after commit/push.
+- GitHub Actions run #46685446015 (#355) for head `a922e92bd948694ffe67d5c335f61bcc6256e2e4`: **passed**, with all three jobs successful. This result predates the pre-backfill index reordering described here and does not validate the new migration order; fresh CI is required after commit/push.
   - Backend Tests & PostgreSQL Integration: PASS
   - UP-02 PostgreSQL concurrency/recovery: PASS
   - Concurrent Refund Retry Integration: PASS
@@ -86,30 +86,30 @@ The Legacy QR migration names above (items 3 and 4) are already present in Rende
 
 ### Phase 6 local migration verification
 
-- The disposable PostgreSQL backfill fixture now includes the immutable checked-in UP-02 migrations 00017 and 00018 plus additive index migration 00021 directly with psql include commands; it no longer maintains a second copy of their SQL statements.
-- The historical 00017 backfill remains unchanged to preserve migration immutability. Migration 00021 adds only the supporting indexes; it does not replay or alter historical counter backfill.
+- The disposable PostgreSQL backfill fixture now includes the immutable checked-in UP-02 migrations 00017 and 00018 plus pre-backfill index migration 00016 directly with psql include commands; it no longer maintains a second copy of their SQL statements.
+- The historical 00017 backfill remains unchanged to preserve migration immutability. Pre-backfill migration 00016 creates only the supporting indexes before the historical counter backfill; it does not change or replay migration 00017.
 - Historical migration 00018 already adds reservedForRetry with NOT NULL DEFAULT false; no duplicate migration is needed.
-- Local PostgreSQL 16 synthetic benchmark: 25,000 Payment rows, 100,000 PrintJob rows, and 25,000 PrintHistory rows. The PrintJob backfill took approximately 2.56 s; targeted Payment synchronization approximately 0.34 s; supporting index creation approximately 0.04 s and 0.11 s.
+- Reproducible PostgreSQL 16 synthetic benchmark using the exact checked-in SQL and 25,000 Payment / 100,000 PrintJob / 25,000 PrintHistory rows: with no supporting indexes, the Payment synchronization remained CPU-active and was cancelled after 90.137 s (no lock wait observed). With the exact pre-backfill migration 00016 applied before exact migrations 00017/00018, the Payment synchronization completed in 1.481 s; index builds took 0.146 s and 0.441 s. All backfill assertions passed and the transaction was rolled back. The no-index run did not complete, so no full unindexed migration time is claimed. See `docs/UP02_PREBACKFILL_INDEX_PERFORMANCE_REVIEW_2026-12-01.md` for methodology and limits.
 - The synthetic run observed 40,000 of 40,000 FAILED jobs marked legacy-unknown, confirming the intentionally broad retry lockout. This is the current implementation policy: pre-existing FAILED jobs remain non-retryable even when PrintHistory is absent. This documentation does not record explicit Product/Operations acceptance or deployment approval; any such sign-off remains a separate release gate.
-- Benchmark timings are not a Production estimate: the dataset was synthetic, local, and had no concurrent application write load. Production row counts, data distribution, lock wait, WAL impact, and maintenance-window duration remain unverified.
+- Benchmark timings are not a Production estimate: the dataset was synthetic, local, and had no concurrent application write load. Render Staging has only 10 PrintJobs, 10 Payments and 11 PrintHistory rows; it is not representative of Production. Production row counts, data distribution, lock wait, WAL impact, and maintenance-window duration remain unverified.
 - Historical local regression: refund/ambiguous-print/job-resolution backend suites 7/7 suites, 76/76 tests passed; frontend 5/5 files, 39/39 tests and Vite production build passed; Windows Agent 10/10 suites, 119/119 tests passed. Frontend npm install reported 13 vulnerabilities (1 moderate, 11 high, 1 critical); Agent install reported 16 vulnerabilities (10 moderate, 5 high, 1 critical). No audit fix was applied.
-- Latest Client PC verification (DESKTOP-QB6Q3BC, 2026-12-01): isolated PostgreSQL 16 at 127.0.0.1:5433 reports 22 migrations found, 22 successful, schema up to date. `pr19_up02_postgresql_concurrency.test.js` passed 20/20 on that database. The historical UP-02 backfill fixture using the checked-in 00017, 00018 and 00021 migrations passed and rolled back its synthetic schema. Legacy QR alias and UP-02 contract tests passed 8 suites / 41 tests; Phase 3 Admin QR integration passed 10/10; Phase 4 Customer Mobile QR flow passed 22/22.
-- PR #20 migration-history parity preflight (2026-12-01): a separate local PostgreSQL 18.7 clone restored from the validated 2026-12-01 Staging archive retained all 19 Staging migration-ledger entries and exact checksums for both Legacy QR migrations. Prisma 5.22.0 found 22 migration directories and exactly three pending migrations: UP-02 attempt counters, UP-02 retry reservation, and UP-02 supporting indexes. This confirms the renamed Legacy QR migrations are recognized as already applied. The isolated migrate deploy execution rehearsal was not completed; no Staging or Production migration was run.
-- After preserving the Staging migration paths, Prisma schema validation passed and Legacy QR / Phase 2 QR regression tests passed 8 suites, 56 tests, 0 failures. `git diff --check`: PASS.
-- A clean final PostgreSQL archive was restored into a separate verification database. All 31 public-table row counts matched, all 22 migration-ledger records matched, and public index/constraint counts matched (118 indexes / 336 constraints). The final backup SHA-256 is `8104623A708C07A52A7B4CB00200FEA26EF8A10E17642CC58ED3BA1B6DAD814A`.
+- Historical Client PC verification before the pre-backfill index reordering: the isolated PostgreSQL 16 disposable database had 22 migrations applied and `pr19_up02_postgresql_concurrency.test.js` passed 20/20. Those results predate the current migration order and are not the current migration-status proof.
+- PR #20 migration-history parity preflight (2026-12-01): a separate local PostgreSQL 18.7 clone restored from the validated 2026-12-01 Staging archive retained all 19 applied Staging migration-ledger entries and the exact checksums for both Legacy QR migrations. After moving the index migration before 00017, Prisma 5.22.0 found 22 migration directories and exactly three pending migrations in the expected order: `20261120000016_add_up02_backfill_indexes`, `20261120000017_add_printjob_print_attempts`, and `20261121000018_add_printjob_reserved_for_retry`. Both pre-applied Legacy QR migrations were recognized as applied. The isolated migrate deploy execution rehearsal was not completed; no Staging or Production migration was run.
+- After preserving the Staging migration paths and moving the index migration before 00017, Prisma schema validation passed; the updated SQL fixture applied exact migrations 00016/00017/00018 and rolled back; targeted UP-02 index contract, Legacy QR and Phase 2 QR tests passed 9 suites, 61 tests, 0 failures. The historical 00017 Git blob was verified unchanged. `git diff --check`: PASS.
+- An earlier clean final PostgreSQL archive (before the current migration-name/order correction) was restored into a separate verification database. All 31 public-table row counts matched, all 22 migration-ledger records matched, and public index/constraint counts matched (118 indexes / 336 constraints). The preserved backup SHA-256 is `8104623A708C07A52A7B4CB00200FEA26EF8A10E17642CC58ED3BA1B6DAD814A`.
 - Windows-only local limitation: the 12-suite backend core group reported 11 suites / 302 tests passed and one failure in `advertisement_repair_and_safety.test.js` because Windows resolves `/var/data` against a local drive, causing the Linux persistent-storage assertion to see an existing path. This is environment-specific and remains pending confirmation from GitHub Actions on its Linux runner; it is not reported as a pass.
-- Staging was queried read-only for migration history, schema and aggregate row counts. No Staging/Production database writes or migrations, live Cashfree gateway requests, physical printer actions, Agent deployment, or service deployment occurred.
+- Staging was queried read-only for migration history, schema, indexes and aggregate row counts. The single existing FAILED job (with PrintHistory) is affected by the current lockout predicate; no WAITING/PENDING_PAYMENT jobs were present. No Staging/Production database writes or migrations, live Cashfree gateway requests, physical printer actions, Agent deployment, or service deployment occurred.
 ## Operational risks and remaining release gates
 
 - Physical compatibility certification on the client's Hyderabad Windows PC remains pending.
 - Spooler queue clearance proves only that the spooler has cleared the job; it does not prove mechanical paper pickup/ejection or successful ink/toner transfer.
-- Review the conservative FAILED-job lockout policy with Product/Operations. Separately validate historical migration 00017 performance and operational impact against a representative isolated copy of the target database before rollout.
-- Base-branch reconciliation is complete. Review the final migration-history diff and confirm the isolated Prisma deploy rehearsal before merge.
+- Product/Operations must explicitly accept the conservative FAILED-job lockout policy. A representative isolated Production-scale database assessment remains pending; Staging is too small, and the hosted Production restore-test database blocks external access while its IP allowlist is empty. No allowlist was changed.
+- Base-branch reconciliation is complete. Review the final migration-history and pre-backfill index-ordering diff, then complete an isolated Prisma deploy rehearsal and a representative target-database assessment before merge.
 - Staging/Production migration, service rollout, Agent installation/update, and customer printing require separate review and explicit authorization.
 - No Staging or Production environment was modified during this work.
 
 ## Review boundary
 
 - Draft for review only; PR remains a draft.
-- Do not merge until code review, CI, all five migration reviews, Staging migration-history parity review, Windows Agent deployment review, Product/Operations review of the legacy FAILED-job lockout policy, and Hyderabad physical certification are explicitly completed and approved.
+- Do not merge until current-head CI, review of all five migrations including pre-backfill index ordering, isolated Prisma deploy rehearsal, Staging migration-history parity review, representative target-database performance review, Windows Agent deployment review, Product/Operations approval of the FAILED-job lockout policy, and Hyderabad physical certification are explicitly completed and approved.
 - This PR does not authorize database migration, deployment, live Cashfree operations, customer printing, or Production changes.

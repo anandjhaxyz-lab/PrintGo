@@ -101,7 +101,7 @@ jobs:
         env:
           MIGRATION_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/printgo_disposable_target
 
-      - name: Verify historical UP-02 migrations 00017/00018 and additive indexes 00021
+      - name: Verify pre-backfill UP-02 indexes 00016 and historical migrations 00017/00018
         run: psql "$MIGRATION_TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f tests/sql/up02_migration_history_backfill.test.sql
         env:
           MIGRATION_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/printgo_disposable_target
