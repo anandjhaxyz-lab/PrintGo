@@ -2,7 +2,10 @@ import React, { useState, useEffect } from 'react';
 import axios from 'axios';
 import { io } from 'socket.io-client';
 import { AdminLogin } from '../components/admin/AdminLogin';
-import { updatePrinterDeviceStatusFromSocketEvent } from '../utils/printerDeviceTelemetry';
+import {
+  updatePrinterDeviceStatusFromSocketEvent,
+  appendPrinterDeviceTelemetryHistory
+} from '../utils/printerDeviceTelemetry';
 import { AdminSidebar } from '../components/admin/AdminSidebar';
 import { AdminTopbar } from '../components/admin/AdminTopbar';
 
@@ -296,14 +299,7 @@ const AdminDashboard = () => {
     socket.on('printer_status_update', (status) => {
       setPrinterStatus({ isError: status.isError, message: status.errorMessage || 'Online' });
       if (status.telemetry) {
-        setTelemetryHistory(prev => {
-          const now = new Date();
-          const timeLabel = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-          const memVal = parseFloat(status.telemetry.memoryUsage) || 0;
-          const newPoint = { ...status, time: timeLabel, memVal };
-          const updated = [...prev, newPoint];
-          return updated.slice(Math.max(0, updated.length - 30));
-        });
+        setTelemetryHistory(prev => appendPrinterDeviceTelemetryHistory(prev, status));
       }
       if (status?.machineId) {
         setMachines(prev => prev.map(m => {
@@ -327,6 +323,9 @@ const AdminDashboard = () => {
 
     socket.on('printer_device_status_update', (status) => {
       setPrinterDeviceStatuses(prev => updatePrinterDeviceStatusFromSocketEvent(prev, status));
+      if (status?.telemetry) {
+        setTelemetryHistory(prev => appendPrinterDeviceTelemetryHistory(prev, status));
+      }
     });
 
     socket.on('printer_heartbeat', (payload) => {
