@@ -383,7 +383,13 @@ describe('Printer Agent protocol — per-device telemetry isolation', () => {
         warningMessage: 'Low Toner',
         errorMessage: 'Low Toner',
         connectionType: 'USB',
-        telemetry: { portName: 'USB001' }
+        telemetry: {
+          portName: 'USB001',
+          memoryUsage: '42.50%',
+          uptime: '12345s',
+          platform: 'win32',
+          arch: 'x64'
+        }
       }
     });
 
@@ -397,7 +403,15 @@ describe('Printer Agent protocol — per-device telemetry isolation', () => {
       healthStatus: 'ONLINE',
       isError: false,
       isWarning: true,
-      warningMessage: 'Low Toner'
+      warningMessage: 'Low Toner',
+      telemetry: {
+        connectionType: 'USB',
+        portName: 'USB001',
+        memoryUsage: '42.50%',
+        uptime: '12345s',
+        platform: 'win32',
+        arch: 'x64'
+      }
     }));
     expect(superadminRoom.emit).toHaveBeenCalledWith('printer_device_status_update', expect.objectContaining({
       printerDeviceId: 'device-a',

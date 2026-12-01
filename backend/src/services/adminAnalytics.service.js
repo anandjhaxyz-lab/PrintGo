@@ -140,6 +140,18 @@ const getOverviewStats = async (user, query = {}) => {
       printerStatuses: {
         take: 1,
         orderBy: { timestamp: 'desc' }
+      },
+      printerDevices: {
+        where: { status: 'ACTIVE' },
+        select: {
+          id: true,
+          displayName: true,
+          windowsPrinterName: true,
+          status: true,
+          healthStatus: true,
+          lastTelemetryAt: true,
+          updatedAt: true
+        }
       }
     }
   });

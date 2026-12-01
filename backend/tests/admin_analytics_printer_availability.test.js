@@ -288,6 +288,18 @@ describe('Phase 3.12 — Authoritative Printer Availability in Admin Overview An
             take: 1,
             orderBy: { timestamp: 'desc' },
           },
+          printerDevices: {
+            where: { status: 'ACTIVE' },
+            select: {
+              id: true,
+              displayName: true,
+              windowsPrinterName: true,
+              status: true,
+              healthStatus: true,
+              lastTelemetryAt: true,
+              updatedAt: true,
+            },
+          },
         },
       })
     );
@@ -304,6 +316,63 @@ describe('Phase 3.12 — Authoritative Printer Availability in Admin Overview An
     expect(res.hardware).toHaveProperty('offlinePrinters');
     expect(Object.keys(res.hardware).sort()).toEqual(['activePrinters', 'offlinePrinters', 'totalMachines'].sort());
   });
+  test('11. Multi-printer fleet uses fresh child telemetry when legacy status is stale', async () => {
+    const freshHeartbeat = new Date(Date.now() - 10 * 1000);
+    const freshTelemetry = new Date(Date.now() - 15 * 1000);
+    const staleLegacyTelemetry = new Date(Date.now() - 8 * 60 * 1000);
+
+    mockPrisma.machine.findMany.mockResolvedValue([
+      {
+        id: 'm-multi-printer',
+        status: 'ACTIVE',
+        lastOnline: freshHeartbeat,
+        printerStatuses: [{
+          timestamp: staleLegacyTelemetry,
+          isOnline: false,
+          paperStatus: 'OK',
+          jamStatus: false,
+        }],
+        printerDevices: [
+          {
+            id: 'device-epson',
+            displayName: 'Epson L6460',
+            windowsPrinterName: 'Epson L6460',
+            status: 'ACTIVE',
+            healthStatus: 'ONLINE',
+            lastTelemetryAt: freshTelemetry,
+            updatedAt: freshTelemetry,
+          },
+          {
+            id: 'device-canon',
+            displayName: 'Canon',
+            windowsPrinterName: 'Canon',
+            status: 'ACTIVE',
+            healthStatus: 'ONLINE',
+            lastTelemetryAt: freshTelemetry,
+            updatedAt: freshTelemetry,
+          },
+          {
+            id: 'device-hp',
+            displayName: 'HP',
+            windowsPrinterName: 'HP',
+            status: 'ACTIVE',
+            healthStatus: 'OFFLINE',
+            lastTelemetryAt: freshTelemetry,
+            updatedAt: freshTelemetry,
+          },
+        ],
+      },
+    ]);
+
+    const res = await getOverviewStats(superadminUser, { period: '30d' });
+
+    expect(res.hardware).toEqual({
+      totalMachines: 1,
+      activePrinters: 1,
+      offlinePrinters: 0,
+    });
+  });
+
   test('12. Daily charts separate actual collections, Service Value, and completed print value', async () => {
     const chartTime = new Date(Date.now() - 30 * 60 * 1000);
     mockPrisma.machine.findMany.mockResolvedValue([

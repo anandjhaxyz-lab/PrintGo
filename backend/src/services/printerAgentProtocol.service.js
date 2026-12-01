@@ -470,7 +470,19 @@ async function handlePrinterDeviceTelemetry({ socket, io, prisma, logger, status
     const sourceTelemetry = isPlainObject(status.telemetry) ? status.telemetry : {};
     const telemetry = {
       connectionType,
-      portName: boundedText(sourceTelemetry.portName, MAX_QUEUE_NAME_LENGTH, 'telemetry.portName')
+      portName: boundedText(sourceTelemetry.portName, MAX_QUEUE_NAME_LENGTH, 'telemetry.portName'),
+      ...(sourceTelemetry.memoryUsage !== undefined
+        ? { memoryUsage: boundedText(sourceTelemetry.memoryUsage, 32, 'telemetry.memoryUsage') }
+        : {}),
+      ...(sourceTelemetry.uptime !== undefined
+        ? { uptime: boundedText(sourceTelemetry.uptime, 32, 'telemetry.uptime') }
+        : {}),
+      ...(sourceTelemetry.platform !== undefined
+        ? { platform: boundedText(sourceTelemetry.platform, 24, 'telemetry.platform') }
+        : {}),
+      ...(sourceTelemetry.arch !== undefined
+        ? { arch: boundedText(sourceTelemetry.arch, 24, 'telemetry.arch') }
+        : {})
     };
 
     const companyId = socket.companyId || device.machine?.companyId || null;
