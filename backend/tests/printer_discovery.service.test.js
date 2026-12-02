@@ -19,7 +19,7 @@ function makeApprovalFixture(overrides = {}) {
     lastSeenAt: new Date(),
     reviewStatus: 'DISCOVERED',
     approvedPrinterDeviceId: null,
-    machine: { id: 'machine-a', name: 'Shop PC', status: 'ACTIVE', companyId: 'company-a' },
+    machine: { id: 'machine-a', name: 'Shop PC', status: 'INACTIVE', companyId: 'company-a', lastOnline: new Date() },
     ...overrides.discovery
   };
   const device = {
@@ -133,7 +133,7 @@ describe('Printer discovery persistence and approval', () => {
     expect(result.devices[1].dispatchLease).toBeNull();
   });
 
-  test('creates an ACTIVE PrinterDevice only after explicit Admin approval', async () => {
+  test('approves a discovered printer on an INACTIVE Machine only with a fresh Agent heartbeat', async () => {
     const { prisma, tx, device } = makeApprovalFixture();
     const result = await approvePrinterDiscovery('discovery-a', { displayName: 'Epson Counter' }, superadmin, prisma);
 
@@ -160,7 +160,7 @@ describe('Printer discovery persistence and approval', () => {
 
   test('blocks cross-company approval', async () => {
     const { prisma, tx } = makeApprovalFixture({
-      discovery: { machine: { id: 'machine-a', name: 'Other Shop', status: 'ACTIVE', companyId: 'company-b' } }
+      discovery: { machine: { id: 'machine-a', name: 'Other Shop', status: 'INACTIVE', companyId: 'company-b', lastOnline: new Date() } }
     });
     await expect(approvePrinterDiscovery(
       'discovery-a', {}, { id: 'franchise-a', role: 'FRANCHISEE', companyId: 'company-a' }, prisma
@@ -171,6 +171,43 @@ describe('Printer discovery persistence and approval', () => {
   test('blocks stale discovery records older than the 24-hour review window', async () => {
     const staleAt = new Date(Date.now() - DISCOVERY_MAX_AGE_MS - 1000);
     const { prisma, tx } = makeApprovalFixture({ discovery: { lastSeenAt: staleAt } });
+    await expect(approvePrinterDiscovery('discovery-a', {}, superadmin, prisma))
+      .rejects.toMatchObject({ statusCode: 409 });
+    expect(tx.printerDevice.create).not.toHaveBeenCalled();
+  });
+
+  test('rejects approval when an INACTIVE Machine has no fresh authenticated Agent heartbeat', async () => {
+    const staleHeartbeat = new Date(Date.now() - (90 * 1000) - 1);
+    const { prisma, tx } = makeApprovalFixture({
+      discovery: {
+        machine: {
+          id: 'machine-a',
+          name: 'Shop PC',
+          status: 'INACTIVE',
+          companyId: 'company-a',
+          lastOnline: staleHeartbeat
+        }
+      }
+    });
+
+    await expect(approvePrinterDiscovery('discovery-a', {}, superadmin, prisma))
+      .rejects.toMatchObject({ statusCode: 409 });
+    expect(tx.printerDevice.create).not.toHaveBeenCalled();
+  });
+
+  test('rejects approval for a SUSPENDED Machine even when its heartbeat is recent', async () => {
+    const { prisma, tx } = makeApprovalFixture({
+      discovery: {
+        machine: {
+          id: 'machine-a',
+          name: 'Shop PC',
+          status: 'SUSPENDED',
+          companyId: 'company-a',
+          lastOnline: new Date()
+        }
+      }
+    });
+
     await expect(approvePrinterDiscovery('discovery-a', {}, superadmin, prisma))
       .rejects.toMatchObject({ statusCode: 409 });
     expect(tx.printerDevice.create).not.toHaveBeenCalled();
@@ -241,7 +278,7 @@ describe('Printer discovery persistence and approval', () => {
 
   test('strictly rejects null/null company equality for non-superadmin', async () => {
     const { prisma, tx } = makeApprovalFixture({
-      discovery: { machine: { id: 'machine-a', name: 'Null Co Shop', status: 'ACTIVE', companyId: null } }
+      discovery: { machine: { id: 'machine-a', name: 'Null Co Shop', status: 'INACTIVE', companyId: null, lastOnline: new Date() } }
     });
     const nullUser = { id: 'user-null', role: 'FRANCHISEE', companyId: null };
 

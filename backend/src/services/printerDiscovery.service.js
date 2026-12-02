@@ -1,4 +1,5 @@
 const AppError = require('../utils/AppError');
+const { ONLINE_HEARTBEAT_WINDOW_MS } = require('./printerAvailability.service');
 
 const MAX_PRINTER_DEVICES_PER_MACHINE = 10;
 const DISCOVERY_MAX_AGE_MS = 24 * 60 * 60 * 1000;
@@ -136,7 +137,7 @@ const approvePrinterDiscovery = async (discoveryId, data = {}, user, prisma) => 
     await tx.$queryRaw`SELECT "id" FROM "PrinterDiscovery" WHERE "id" = ${discoveryId} FOR UPDATE`;
     const discovery = await tx.printerDiscovery.findUnique({
       where: { id: discoveryId },
-      include: { machine: { select: { id: true, name: true, status: true, companyId: true } } }
+      include: { machine: { select: { id: true, name: true, status: true, companyId: true, lastOnline: true } } }
     });
 
     if (!discovery || !discovery.machine) throw new AppError('Printer discovery record not found.', 404);
@@ -151,8 +152,24 @@ const approvePrinterDiscovery = async (discoveryId, data = {}, user, prisma) => 
       if (existingApproved) return { device: existingApproved, alreadyApproved: true };
     }
     if (discovery.reviewStatus !== 'DISCOVERED') throw new AppError('This discovery has already been reviewed.', 409);
-    if (discovery.machine.status !== 'ACTIVE') {
-      throw new AppError('The Machine must be ACTIVE before a discovered printer can be approved.', 409);
+    if (discovery.machine.status === 'SUSPENDED') {
+      throw new AppError('A suspended Machine cannot approve a discovered printer.', 409);
+    }
+
+    // New Machines start INACTIVE and activation requires an approved exact
+    // physical queue. Approval therefore hinges on a fresh authenticated
+    // Agent heartbeat, not on the Machine already being ACTIVE.
+    const lastOnlineMs = discovery.machine.lastOnline
+      ? new Date(discovery.machine.lastOnline).getTime()
+      : NaN;
+    const heartbeatAgeMs = Date.now() - lastOnlineMs;
+    if (!Number.isFinite(lastOnlineMs)
+      || heartbeatAgeMs < 0
+      || heartbeatAgeMs > ONLINE_HEARTBEAT_WINDOW_MS) {
+      throw new AppError(
+        'A fresh authenticated Printer Agent heartbeat (within 90 seconds) is required before a discovered printer can be approved.',
+        409
+      );
     }
 
     const lastSeenAt = new Date(discovery.lastSeenAt).getTime();
