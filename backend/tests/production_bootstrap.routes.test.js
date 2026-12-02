@@ -6,7 +6,15 @@ jest.mock('../src/utils/prisma', () => ({
   user: { findFirst: jest.fn() },
   machine: { findMany: jest.fn() },
   activityLog: { create: jest.fn() },
-  printerDiscovery: { findUnique: jest.fn() }
+  printerDiscovery: { findUnique: jest.fn(), findFirst: jest.fn() },
+  printerDevice: {
+    findFirst: jest.fn(),
+    findMany: jest.fn(),
+    updateMany: jest.fn(),
+    update: jest.fn()
+  },
+  $queryRaw: jest.fn(),
+  $transaction: jest.fn()
 }));
 
 jest.mock('../src/modules/machines/machines.service', () => ({
@@ -60,6 +68,8 @@ describe('temporary Production provisioning bootstrap route', () => {
     prisma.user.findFirst.mockResolvedValue(actor);
     prisma.machine.findMany.mockResolvedValue([]);
     prisma.activityLog.create.mockResolvedValue({ id: 'activity-a' });
+    prisma.$transaction.mockImplementation(async (callback) => callback(prisma));
+    prisma.$queryRaw.mockResolvedValue([{ id: 'machine-hyderabad-prod' }]);
   });
 
   afterAll(() => {
@@ -149,5 +159,75 @@ describe('temporary Production provisioning bootstrap route', () => {
       .send({});
     expect(response.status).toBe(404);
     expect(machinesService.createMachine).not.toHaveBeenCalled();
+  });
+
+  test('transfers the Machine default from its placeholder to the exact approved physical queue', async () => {
+    const device = {
+      id: 'device-epson',
+      machineId: 'machine-hyderabad-prod',
+      displayName: 'Epson L6460',
+      windowsPrinterName: 'EPSON L6460 Series',
+      status: 'ACTIVE',
+      approvedAt: new Date(),
+      isDefault: false
+    };
+    prisma.printerDevice.findFirst.mockResolvedValue(device);
+    prisma.printerDevice.findMany.mockResolvedValue([
+      { id: 'device-default-placeholder', displayName: 'S3K Hyderabad Production - Default Printer', windowsPrinterName: null }
+    ]);
+    prisma.printerDiscovery.findFirst.mockResolvedValue({ id: 'discovery-epson' });
+    prisma.printerDevice.updateMany.mockResolvedValue({ count: 1 });
+    prisma.printerDevice.update.mockResolvedValue({ ...device, isDefault: true });
+
+    const response = await request(buildApp())
+      .post('/machine/machine-hyderabad-prod/default-printer')
+      .set('x-printgo-provisioning-token', token)
+      .send({ windowsPrinterName: 'EPSON L6460 Series' });
+
+    expect(response.status).toBe(200);
+    expect(response.body.success).toBe(true);
+    expect(response.body.alreadyDefault).toBe(false);
+    expect(response.body.previousDefaultDeviceIds).toEqual(['device-default-placeholder']);
+    expect(response.body.device).toEqual(expect.objectContaining({
+      id: 'device-epson',
+      windowsPrinterName: 'EPSON L6460 Series',
+      isDefault: true,
+      status: 'ACTIVE'
+    }));
+    expect(prisma.printerDevice.updateMany).toHaveBeenCalledWith({
+      where: { machineId: 'machine-hyderabad-prod', isDefault: true },
+      data: { isDefault: false }
+    });
+    expect(prisma.printerDevice.update).toHaveBeenCalledWith({
+      where: { id: 'device-epson' },
+      data: { isDefault: true }
+    });
+    expect(prisma.activityLog.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        action: 'PRINTER_DEVICE_DEFAULT_TRANSFERRED',
+        machineId: 'machine-hyderabad-prod',
+        userId: actor.id
+      })
+    });
+  });
+
+  test('does not change the default when the exact physical queue is not active and approved', async () => {
+    prisma.printerDevice.findFirst.mockResolvedValue({
+      id: 'device-epson',
+      machineId: 'machine-hyderabad-prod',
+      windowsPrinterName: 'EPSON L6460 Series',
+      status: 'DISABLED',
+      approvedAt: null,
+      isDefault: false
+    });
+
+    const response = await request(buildApp())
+      .post('/machine/machine-hyderabad-prod/default-printer')
+      .set('x-printgo-provisioning-token', token)
+      .send({ windowsPrinterName: 'EPSON L6460 Series' });
+
+    expect(response.status).toBe(409);
+    expect(prisma.printerDevice.updateMany).not.toHaveBeenCalled();
+    expect(prisma.printerDevice.update).not.toHaveBeenCalled();
   });
 });

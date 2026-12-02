@@ -246,10 +246,13 @@ class SpoolerMonitor {
     const freeMem = os.freemem();
     const memoryUsage = ((totalMem - freeMem) / totalMem * 100).toFixed(2);
     const uptime = os.uptime();
+    // The backend accepts at most 128 characters for errorMessage. Bound and sanitize
+    // Windows/PowerShell diagnostics before emitting device telemetry.
+    const safeErrorMessage = sanitizeDiagnosticText(errorMessage, 128) || '';
 
     socket.emit('printer_status_update', {
       isError,
-      errorMessage,
+      errorMessage: safeErrorMessage,
       printerName: this.printerName,
       ...(this.printerDeviceId ? { printerDeviceId: this.printerDeviceId } : {}),
       connectionType,

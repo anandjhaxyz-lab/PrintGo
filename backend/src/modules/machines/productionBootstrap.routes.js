@@ -300,4 +300,103 @@ router.post('/printer-device/:printerDeviceId/qr', async (req, res, next) => {
   }
 });
 
+// One-time production commissioning control: transfer the Machine default from
+// its unbound placeholder to one exact, already-approved physical Windows queue.
+// The same expiring bootstrap token guard applies; printing and Machine activation are unchanged.
+router.post('/machine/:machineId/default-printer', async (req, res, next) => {
+  try {
+    const machineId = requireText(req.params.machineId, 'machineId', 64);
+    const windowsPrinterName = requireText(req.body?.windowsPrinterName, 'windowsPrinterName', 256);
+    const actor = await getSuperadminActor();
+
+    const result = await prisma.$transaction(async (tx) => {
+      const lockedMachine = await tx.$queryRaw`SELECT "id" FROM "Machine" WHERE "id" = ${machineId} FOR UPDATE`;
+      if (!Array.isArray(lockedMachine) || lockedMachine.length === 0) {
+        throw new AppError('Production Machine not found.', 404);
+      }
+      await tx.$queryRaw`SELECT "id" FROM "PrinterDevice" WHERE "machineId" = ${machineId} FOR UPDATE`;
+
+      const device = await tx.printerDevice.findFirst({
+        where: { machineId, windowsPrinterName: { equals: windowsPrinterName, mode: 'insensitive' } }
+      });
+      if (!device || device.windowsPrinterName !== windowsPrinterName) {
+        throw new AppError('The exact Windows queue is not registered on this Production Machine.', 404);
+      }
+      if (device.status !== 'ACTIVE' || !device.approvedAt || !device.windowsPrinterName) {
+        throw new AppError('Only an active, approved physical printer can become the Machine default.', 409);
+      }
+
+      const approvedDiscovery = await tx.printerDiscovery.findFirst({
+        where: {
+          machineId,
+          windowsPrinterName,
+          reviewStatus: 'APPROVED',
+          approvedPrinterDeviceId: device.id
+        },
+        select: { id: true }
+      });
+      if (!approvedDiscovery) {
+        throw new AppError('The exact approved discovery record for this physical queue is missing.', 409);
+      }
+
+      const previousDefaults = await tx.printerDevice.findMany({
+        where: { machineId, isDefault: true },
+        select: { id: true, displayName: true, windowsPrinterName: true }
+      });
+      const alreadyDefault = previousDefaults.length === 1 && previousDefaults[0].id === device.id;
+      if (alreadyDefault) {
+        return { device, alreadyDefault: true, previousDefaultDeviceIds: [] };
+      }
+
+      await tx.printerDevice.updateMany({
+        where: { machineId, isDefault: true },
+        data: { isDefault: false }
+      });
+      const updatedDevice = await tx.printerDevice.update({
+        where: { id: device.id },
+        data: { isDefault: true }
+      });
+      await tx.activityLog.create({
+        data: {
+          action: 'PRINTER_DEVICE_DEFAULT_TRANSFERRED',
+          details: JSON.stringify({
+            machineId,
+            previousDefaultDeviceIds: previousDefaults.map((item) => item.id),
+            newDefaultDeviceId: device.id,
+            windowsPrinterName,
+            source: 'PRODUCTION_BOOTSTRAP'
+          }),
+          userId: actor.id,
+          machineId
+        }
+      });
+
+      return {
+        device: updatedDevice,
+        alreadyDefault: false,
+        previousDefaultDeviceIds: previousDefaults.map((item) => item.id)
+      };
+    }, { timeout: 10000 });
+
+    const io = req.app?.get?.('io');
+    if (io) await pushPrinterDeviceRegistrySync(io, prisma, machineId, req.logger);
+
+    return res.status(200).json({
+      success: true,
+      alreadyDefault: result.alreadyDefault,
+      previousDefaultDeviceIds: result.previousDefaultDeviceIds,
+      device: {
+        id: result.device.id,
+        machineId: result.device.machineId,
+        displayName: result.device.displayName,
+        windowsPrinterName: result.device.windowsPrinterName,
+        isDefault: result.device.isDefault,
+        status: result.device.status
+      }
+    });
+  } catch (error) {
+    return next(error);
+  }
+});
+
 module.exports = router;

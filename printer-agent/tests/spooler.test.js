@@ -88,6 +88,17 @@ describe('SpoolerMonitor', () => {
       }));
     });
 
+    it('bounds and sanitizes telemetry error messages to the backend limit', () => {
+      const newline = String.fromCharCode(10);
+      const longDiagnostic = `Query Error: token=very-secret${newline}${'x'.repeat(200)}`;
+      monitor.emitStatus(mockSocket, true, longDiagnostic, 'USB');
+
+      const [, payload] = mockSocket.emit.mock.calls[0];
+      expect(payload.errorMessage).toHaveLength(128);
+      expect(payload.errorMessage).not.toContain('very-secret');
+      expect(payload.errorMessage).not.toContain(newline);
+    });
+
     it('should emit status OK when printer is healthy (DetectedErrorState: 2)', () => {
       mockExecFile.mockImplementation((cmd, args, a3, a4) => {
         const callback = typeof a3 === 'function' ? a3 : a4;
