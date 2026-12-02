@@ -23,6 +23,8 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
+const JobJournal = require('../src/journal');
+const { runProvisioning } = require('../src/provision');
 const {
   JournalSecretError,
   getCurrentWindowsSid,
@@ -34,6 +36,26 @@ const {
   provisionSecret,
   loadSecret
 } = require('../src/journalSecret');
+
+// Test-only cross-platform DPAPI provider for provisioning lifecycle tests.
+// Native Windows DPAPI coverage remains in the separate Windows integration
+// describe below; production never uses this provider.
+const testDpapiProvider = require('./helpers/testDpapiProvider');
+const testProvisioningSid = 'S-1-5-21-1111111111-2222222222-3333333333-4444';
+
+const runTestProvisioning = (options = {}) => runProvisioning({
+  ...options,
+  currentSid: testProvisioningSid,
+  expectedSid: testProvisioningSid,
+  dpapiProvider: testDpapiProvider
+});
+
+const createTestRuntimeJournal = (journalPath, options = {}) => new JobJournal(journalPath, {
+  ...options,
+  currentSid: testProvisioningSid,
+  dpapiProvider: testDpapiProvider
+});
+
 
 describe('WP-1: Journal Secret Engine — Core & Unit Specification', () => {
   let tempDir;
@@ -463,7 +485,7 @@ describe('WP-1: End-to-End Integration (Provisioning, Journal, and Dispatch Gate
     const secretPath = path.join(dataDir, '.journal_secret');
     const keysDir = path.join(tempDir, 'keys');
 
-    const result = runProvisioning({
+    const result = runTestProvisioning({
       dataDir,
       journalPath,
       markerPath,
@@ -488,7 +510,7 @@ describe('WP-1: End-to-End Integration (Provisioning, Journal, and Dispatch Gate
     }
 
     // Now instantiate JobJournal in runtime mode on this freshly provisioned directory
-    const runtimeJournal = new JobJournal(journalPath, {
+    const runtimeJournal = createTestRuntimeJournal(journalPath, {
       markerPath,
       secretPath,
       checkKeys: false,
@@ -510,7 +532,7 @@ describe('WP-1: End-to-End Integration (Provisioning, Journal, and Dispatch Gate
     const markerPath = path.join(dataDir, '.installation_marker');
     const secretPath = path.join(dataDir, '.journal_secret');
 
-    runProvisioning({
+    runTestProvisioning({
       dataDir,
       journalPath,
       markerPath,
@@ -522,7 +544,7 @@ describe('WP-1: End-to-End Integration (Provisioning, Journal, and Dispatch Gate
     // Delete the secret file
     fs.unlinkSync(secretPath);
 
-    const runtimeJournal = new JobJournal(journalPath, {
+    const runtimeJournal = createTestRuntimeJournal(journalPath, {
       markerPath,
       secretPath,
       checkKeys: false,
@@ -541,7 +563,7 @@ describe('WP-1: End-to-End Integration (Provisioning, Journal, and Dispatch Gate
     const markerPath = path.join(dataDir, '.installation_marker');
     const secretPath = path.join(dataDir, '.journal_secret');
 
-    runProvisioning({
+    runTestProvisioning({
       dataDir,
       journalPath,
       markerPath,
@@ -553,7 +575,7 @@ describe('WP-1: End-to-End Integration (Provisioning, Journal, and Dispatch Gate
     // Overwrite secret with corrupted bytes
     fs.writeFileSync(secretPath, Buffer.from('corrupted-garbage-bytes-1234567890'));
 
-    const runtimeJournal = new JobJournal(journalPath, {
+    const runtimeJournal = createTestRuntimeJournal(journalPath, {
       markerPath,
       secretPath,
       checkKeys: false,
@@ -572,7 +594,7 @@ describe('WP-1: End-to-End Integration (Provisioning, Journal, and Dispatch Gate
     const markerPath = path.join(dataDir, '.installation_marker');
     const secretPath = path.join(dataDir, '.journal_secret');
 
-    runProvisioning({
+    runTestProvisioning({
       dataDir,
       journalPath,
       markerPath,
@@ -586,7 +608,7 @@ describe('WP-1: End-to-End Integration (Provisioning, Journal, and Dispatch Gate
     marker.securityContext.userSid = 'S-1-5-21-9999999999-9999999999-9999999999-9999';
     fs.writeFileSync(markerPath, JSON.stringify(marker, null, 2));
 
-    const runtimeJournal = new JobJournal(journalPath, {
+    const runtimeJournal = createTestRuntimeJournal(journalPath, {
       markerPath,
       secretPath,
       checkKeys: false,
@@ -614,7 +636,7 @@ describe('WP-1: End-to-End Integration (Provisioning, Journal, and Dispatch Gate
       }
     }, null, 2));
 
-    const runtimeJournal = new JobJournal(journalPath, {
+    const runtimeJournal = createTestRuntimeJournal(journalPath, {
       markerPath,
       secretPath,
       checkKeys: false
@@ -637,7 +659,7 @@ describe('WP-1: End-to-End Integration (Provisioning, Journal, and Dispatch Gate
 
     try {
       // 1. Missing machineKey
-      const res1 = runProvisioning({
+      const res1 = runTestProvisioning({
         dataDir,
         journalPath,
         markerPath,
@@ -653,7 +675,7 @@ describe('WP-1: End-to-End Integration (Provisioning, Journal, and Dispatch Gate
       expect(fs.existsSync(journalPath)).toBe(false);
 
       // 2. Whitespace-only machineKey
-      const res2 = runProvisioning({
+      const res2 = runTestProvisioning({
         dataDir,
         journalPath,
         markerPath,
@@ -679,7 +701,7 @@ describe('WP-1: End-to-End Integration (Provisioning, Journal, and Dispatch Gate
     const secretPath = path.join(dataDir, '.journal_secret');
 
     // First provision successfully with a valid key
-    const provRes = runProvisioning({
+    const provRes = runTestProvisioning({
       dataDir,
       journalPath,
       markerPath,
@@ -694,7 +716,7 @@ describe('WP-1: End-to-End Integration (Provisioning, Journal, and Dispatch Gate
 
     try {
       // Attempt runtime startup without passing machineKey and with process.env.MACHINE_KEY unset
-      const runtimeJournal = new JobJournal(journalPath, {
+      const runtimeJournal = createTestRuntimeJournal(journalPath, {
         markerPath,
         secretPath,
         checkKeys: false,

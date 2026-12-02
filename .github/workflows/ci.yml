@@ -287,6 +287,14 @@ jobs:
       - name: Install Printer Agent dependencies
         run: npm ci
 
+      # P1-02 reconciliation integration exercises the real Backend Socket.IO
+      # handlers, so generate the Backend Prisma Client used by that test.
+      - name: Install Backend dependencies for Agent cross-component tests
+        run: npm ci --prefix ../backend
+
+      - name: Generate Backend Prisma Client for Agent cross-component tests
+        run: ../backend/node_modules/.bin/prisma generate --schema ../backend/prisma/schema.prisma
+
       - name: Validate Printer Agent Runtime Syntax
         run: node --check index.js && node --check src/printerDeviceQueue.js && node --check src/dispatchAuthorization.js && node --check src/spooler.js
       - name: Run Printer Agent Jest Suites

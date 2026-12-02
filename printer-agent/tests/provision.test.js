@@ -3,6 +3,17 @@ const path = require('path');
 const { runProvisioning } = require('../src/provision');
 const JobJournal = require('../src/journal');
 
+const testDpapiProvider = require('./helpers/testDpapiProvider');
+const runProvisioningForTest = (options = {}) => runProvisioning({
+  ...options,
+  dpapiProvider: testDpapiProvider
+});
+const createTestJournal = (journalPath, options = {}) => new JobJournal(journalPath, {
+  ...options,
+  dpapiProvider: testDpapiProvider
+});
+
+
 describe('Printer Agent Provisioning & Lifecycle Matrix', () => {
   const sandboxDir = path.join(__dirname, 'sandbox_provision');
   const dataDir = path.join(sandboxDir, 'data');
@@ -39,7 +50,7 @@ describe('Printer Agent Provisioning & Lifecycle Matrix', () => {
 
   // 1. Genuine fresh installation
   test('1. Genuine fresh installation creates valid marker and initial journal', () => {
-    const res = runProvisioning({ dataDir, keysDir, checkKeys: false });
+    const res = runProvisioningForTest({ dataDir, keysDir, checkKeys: false });
     expect(res.success).toBe(true);
     expect(res.code).toBe('FRESH_PROVISIONED');
     expect(fs.existsSync(markerPath)).toBe(true);
@@ -60,7 +71,7 @@ describe('Printer Agent Provisioning & Lifecycle Matrix', () => {
     // Journal exists with history, but marker was lost/deleted
     fs.writeFileSync(journalPath, JSON.stringify({ version: 1, jobs: { job_unanchored: { state: 'RECEIVED' } } }));
 
-    const res = runProvisioning({ dataDir, keysDir, checkKeys: false });
+    const res = runProvisioningForTest({ dataDir, keysDir, checkKeys: false });
     expect(res.success).toBe(false);
     expect(res.code).toBe('JOURNAL_EXISTS_UNANCHORED');
 
@@ -75,13 +86,13 @@ describe('Printer Agent Provisioning & Lifecycle Matrix', () => {
     // Marker exists (or keys exist), but journal is deleted
     fs.writeFileSync(markerPath, JSON.stringify({ installationId: 'existing-uuid-missing-j' }));
 
-    const res = runProvisioning({ dataDir, keysDir, checkKeys: false });
+    const res = runProvisioningForTest({ dataDir, keysDir, checkKeys: false });
     expect(res.success).toBe(false);
     expect(res.code).toBe('EXISTING_INSTALL_MISSING_JOURNAL');
     expect(fs.existsSync(journalPath)).toBe(false);
 
     // Normal agent startup also fails closed
-    const agentJournal = new JobJournal(journalPath, { markerPath, keysDir, checkKeys: false });
+    const agentJournal = createTestJournal(journalPath, { markerPath, keysDir, checkKeys: false });
     expect(agentJournal.isCorrupted).toBe(true);
     expect(agentJournal.corruptionReason).toContain('Existing installation detected, but journal file is missing');
   });
@@ -94,7 +105,8 @@ describe('Printer Agent Provisioning & Lifecycle Matrix', () => {
     journalSecret.provisionSecret({
       secretPath,
       installationId: 'existing-uuid-nokey',
-      machineKey: 'test-suite-provision-machine-key'
+      machineKey: 'test-suite-provision-machine-key',
+      dpapiProvider: testDpapiProvider
     });
     fs.writeFileSync(markerPath, JSON.stringify({
       installationId: 'existing-uuid-nokey',
@@ -107,12 +119,12 @@ describe('Printer Agent Provisioning & Lifecycle Matrix', () => {
     fs.writeFileSync(journalPath, JSON.stringify({ version: 1, jobs: { job_p1: { state: 'PRINTING' } } }));
 
     // Provisioning is safely refused because valid installation is already active
-    const res = runProvisioning({ dataDir, keysDir, checkKeys: true });
+    const res = runProvisioningForTest({ dataDir, keysDir, checkKeys: true });
     expect(res.success).toBe(false);
     expect(res.code).toBe('ALREADY_PROVISIONED');
 
     // Normal agent startup loads the journal successfully
-    const agentJournal = new JobJournal(journalPath, { markerPath, keysDir, checkKeys: true });
+    const agentJournal = createTestJournal(journalPath, { markerPath, keysDir, checkKeys: true });
     expect(agentJournal.isCorrupted).toBe(false);
     expect(agentJournal.getJob('job_p1').state).toBe('PRINTING');
   });
@@ -120,7 +132,7 @@ describe('Printer Agent Provisioning & Lifecycle Matrix', () => {
   // 5. All identity anchors missing (unprovisioned machine on normal startup)
   test('5. All identity anchors missing fails closed on normal startup with 0 files created', () => {
     // Both marker and journal missing, normal startup (isProvisioning = false)
-    const agentJournal = new JobJournal(journalPath, { markerPath, keysDir, checkKeys: false, isProvisioning: false });
+    const agentJournal = createTestJournal(journalPath, { markerPath, keysDir, checkKeys: false, isProvisioning: false });
     expect(agentJournal.isCorrupted).toBe(true);
     expect(agentJournal.corruptionReason).toContain('Unprovisioned installation');
     expect(fs.existsSync(markerPath)).toBe(false);
@@ -130,16 +142,16 @@ describe('Printer Agent Provisioning & Lifecycle Matrix', () => {
   // 6. Existing installation with outstanding job history
   test('6. Existing installation with outstanding job history is protected from repeated normal provisioning', () => {
     // Step 1: Initial fresh provision
-    runProvisioning({ dataDir, keysDir, checkKeys: false });
+    runProvisioningForTest({ dataDir, keysDir, checkKeys: false });
     const initialMarker = JSON.parse(fs.readFileSync(markerPath, 'utf8'));
 
     // Step 2: Record outstanding jobs in various states
-    const j = new JobJournal(journalPath, { markerPath, keysDir, checkKeys: false });
+    const j = createTestJournal(journalPath, { markerPath, keysDir, checkKeys: false });
     j.recordReceived('job_hist_1', { doc: 'doc1.pdf' });
     j.recordDispatchIntent('job_hist_2', { printer: 'Epson' });
 
     // Step 3: Run normal provisioning again
-    const res = runProvisioning({ dataDir, keysDir, checkKeys: false });
+    const res = runProvisioningForTest({ dataDir, keysDir, checkKeys: false });
     expect(res.success).toBe(false);
     expect(res.code).toBe('ALREADY_PROVISIONED');
 
@@ -154,8 +166,8 @@ describe('Printer Agent Provisioning & Lifecycle Matrix', () => {
   // 7. Normal OTA restart
   test('7. Normal OTA process restart preserves existing journal and marker intact', () => {
     // Pre-populate journal with job in progress
-    runProvisioning({ dataDir, keysDir, checkKeys: false });
-    const j1 = new JobJournal(journalPath, { markerPath, keysDir, checkKeys: false });
+    runProvisioningForTest({ dataDir, keysDir, checkKeys: false });
+    const j1 = createTestJournal(journalPath, { markerPath, keysDir, checkKeys: false });
     j1.recordReceived('job_ota_1', { doc: 'ota.pdf' });
     j1.recordDispatchIntent('job_ota_1', { printer: 'Epson' });
 
@@ -163,7 +175,7 @@ describe('Printer Agent Provisioning & Lifecycle Matrix', () => {
 
     // Simulate OTA update: git pull, npm install, pm2 restart PrintGo_Agent
     // The restarted process instantiates JobJournal normally without any provisioning flags:
-    const jRestarted = new JobJournal(journalPath, { markerPath, keysDir, checkKeys: false });
+    const jRestarted = createTestJournal(journalPath, { markerPath, keysDir, checkKeys: false });
     expect(jRestarted.isCorrupted).toBe(false);
     expect(jRestarted.isExistingInstallation()).toBe(true);
 
@@ -178,17 +190,17 @@ describe('Printer Agent Provisioning & Lifecycle Matrix', () => {
   // 8. Unauthorized force-reprovision
   test('8. Unauthorized force-reprovision (casual --force, direct CLI, or bypass) is strictly rejected', () => {
     // 8A: Casual '--force' rejected
-    const resA = runProvisioning({ dataDir, keysDir, checkKeys: false, args: ['--force'] });
+    const resA = runProvisioningForTest({ dataDir, keysDir, checkKeys: false, args: ['--force'] });
     expect(resA.success).toBe(false);
     expect(resA.code).toBe('CASUAL_FORCE_REJECTED');
 
     // 8B: '--force-reprovision' without operator authorization rejected
-    const resB = runProvisioning({ dataDir, keysDir, checkKeys: false, args: ['--force-reprovision'] });
+    const resB = runProvisioningForTest({ dataDir, keysDir, checkKeys: false, args: ['--force-reprovision'] });
     expect(resB.success).toBe(false);
     expect(resB.code).toBe('UNAUTHORIZED_FORCE_REPROVISION');
 
     // 8C: '--force-reprovision --confirm' non-interactive CLI bypass attempt rejected
-    const resC = runProvisioning({ dataDir, keysDir, checkKeys: false, args: ['--force-reprovision', '--confirm'] });
+    const resC = runProvisioningForTest({ dataDir, keysDir, checkKeys: false, args: ['--force-reprovision', '--confirm'] });
     expect(resC.success).toBe(false);
     expect(resC.code).toBe('UNAUTHORIZED_FORCE_REPROVISION');
   });
@@ -202,7 +214,7 @@ describe('Printer Agent Provisioning & Lifecycle Matrix', () => {
     // Simulate operator confirming YES in provision_agent.bat
     process.env.AGENT_REPROVISION_AUTH = 'AUTHORIZED_BY_OPERATOR';
 
-    const res = runProvisioning({
+    const res = runProvisioningForTest({
       dataDir,
       keysDir,
       checkKeys: false,
