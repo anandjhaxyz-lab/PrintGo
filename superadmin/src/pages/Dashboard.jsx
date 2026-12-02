@@ -38,7 +38,7 @@ export default function Dashboard() {
   return (
     <div>
       <h1>Super Admin Dashboard</h1>
-      <p className="subtitle">Overview of the entire PrintGo SaaS Platform</p>
+      <p className="subtitle">Overview of the S3K platform</p>
       
       {error && (
         <div style={{ padding: '12px', background: 'rgba(239, 68, 68, 0.1)', color: '#ef4444', borderRadius: '8px', marginBottom: '24px' }}>

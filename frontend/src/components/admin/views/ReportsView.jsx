@@ -26,7 +26,7 @@ export const ReportsView = ({ period }) => {
       const url = window.URL.createObjectURL(new Blob([res.data]));
       const link = document.createElement('a');
       link.href = url;
-      link.setAttribute('download', `printgo_${type}_report_${period}_${Date.now()}.csv`);
+      link.setAttribute('download', `s3k_${type}_report_${period}_${Date.now()}.csv`);
       document.body.appendChild(link);
       link.click();
       link.remove();

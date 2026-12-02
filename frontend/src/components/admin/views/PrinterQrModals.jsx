@@ -119,7 +119,7 @@ export const PrinterQrPreviewModal = ({
       const a = document.createElement('a');
       a.href = pngUrl;
       const safeName = printerName.replace(/[^a-zA-Z0-9_-]/g, '_');
-      a.download = `PrintGo_QR_${safeName}_${qr.publicCode}.png`;
+      a.download = `S3K_QR_${safeName}_${qr.publicCode}.png`;
       a.click();
     }
   };
@@ -134,7 +134,7 @@ export const PrinterQrPreviewModal = ({
       const a = document.createElement('a');
       a.href = url;
       const safeName = printerName.replace(/[^a-zA-Z0-9_-]/g, '_');
-      a.download = `PrintGo_QR_${safeName}_${qr.publicCode}.svg`;
+      a.download = `S3K_QR_${safeName}_${qr.publicCode}.svg`;
       a.click();
       URL.revokeObjectURL(url);
     }

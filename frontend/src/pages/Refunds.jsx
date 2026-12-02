@@ -7,7 +7,7 @@ const Refunds = () => {
       <div className="glass-panel animate-fade-in">
         <h1 className="text-2xl font-bold mb-2">Refunds & Cancellations</h1>
         <p className="text-muted mb-6" style={{ lineHeight: 1.7 }}>
-          At PrintGo, we strive to provide a seamless automated printing experience. Our refund and cancellation policies are outlined below.
+          At S3K – Print Yourself, we strive to provide a seamless automated printing experience. Our refund and cancellation policies are outlined below.
         </p>
 
         {/* Cancellation Notice */}
@@ -51,7 +51,7 @@ const Refunds = () => {
             <h3 className="font-bold text-sm">How to Request a Refund</h3>
           </div>
           <p className="text-sm text-muted" style={{ lineHeight: 1.7 }}>
-            Email <strong style={{ color: 'var(--primary-color)' }}>support@printgo.in</strong> within 48 hours with your Order ID and a brief description. Approved refunds are credited within 5–7 business days.
+            Email <strong style={{ color: 'var(--primary-color)' }}>palakurthymandal@gmail.com</strong> within 48 hours with your Order ID and a brief description. Approved refunds are credited within 5–7 business days.
           </p>
         </div>
       </div>

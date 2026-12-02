@@ -651,7 +651,7 @@ const MobileView = () => {
         } else if (status === 404) {
           setQrError({
             title: 'Unrecognized QR Code',
-            message: msg || 'This QR code is not recognized by S3K PrintGo.',
+            message: msg || 'This QR code is not recognized by S3K.',
           });
         } else {
           showError(msg);

@@ -7,7 +7,7 @@ const sections = [
     color: 'var(--primary-color)',
     bg: 'var(--primary-50)',
     title: '1. Use of Service',
-    text: 'The PrintGo kiosk is provided for lawful personal and business printing needs. You agree not to print any illegal, explicit, or copyrighted materials for which you do not have permission.'
+    text: 'The S3K Print Yourself kiosk is provided for lawful personal and business printing needs. You agree not to print any illegal, explicit, or copyrighted materials for which you do not have permission.'
   },
   {
     icon: Eye,
@@ -28,7 +28,7 @@ const sections = [
     color: 'var(--error-500)',
     bg: 'var(--error-50)',
     title: '4. Service Availability',
-    text: 'While we strive for 100% uptime, PrintGo is not liable for temporary kiosk downtime due to internet outages, paper jams, or hardware maintenance.'
+    text: 'While we strive for 100% uptime, S3K is not liable for temporary kiosk downtime due to internet outages, paper jams, or hardware maintenance.'
   }
 ];
 

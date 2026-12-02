@@ -34,7 +34,7 @@ export default function Login() {
             <MonitorSmartphone size={32} />
           </div>
           <h1 style={{ fontSize: '1.5rem', textAlign: 'center' }}>Super Admin Portal</h1>
-          <p style={{ color: 'var(--text-secondary)' }}>Sign in to manage the PrintGo platform</p>
+          <p style={{ color: 'var(--text-secondary)' }}>Sign in to manage the S3K platform</p>
         </div>
 
         {error && (
