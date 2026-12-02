@@ -8,8 +8,7 @@ const { resolveCashfreeEnv } = require('../config/cashfree.config');
 const { isDemoPaymentPermitted, isDemoAccessCodeRequired } = require('../utils/demoPaymentGuard');
 const { DEFAULT_PAYMENT_MODE } = require('../constants/paymentModes');
 const { getMachineAvailability } = require('./printerAvailability.service');
-
-const isMultiPrinterDispatchEnabled = () => process.env.ENABLE_MULTI_PRINTER_DISPATCH === 'true';
+const { isMultiPrinterDispatchEnabled } = require('../utils/multiPrinterDispatchPolicy');
 const isLegacyPlaceholderDevice = (device) => Boolean(
   device &&
   device.isDefault === true &&
@@ -137,10 +136,10 @@ const verifyPrinterDeviceAccess = async (printerDeviceId, user = null) => {
  * Multiple ACTIVE device QRs may coexist on one Machine; only one is allowed per Device.
  */
 const generatePrinterDeviceQr = async (printerDeviceId, data = {}, user = null) => {
-  if (!isMultiPrinterDispatchEnabled()) {
-    throw new AppError('Device-specific customer QR activation is locked until per-printer Agent dispatch is enabled.', 503);
-  }
   const device = await verifyPrinterDeviceAccess(printerDeviceId, user);
+  if (!isMultiPrinterDispatchEnabled(device.machineId)) {
+    throw new AppError('Device-specific customer QR activation is locked until per-printer Agent dispatch is enabled for this Machine.', 503);
+  }
   const existingActive = await prisma.printerQr.findFirst({
     where: { printerDeviceId: device.id, status: 'ACTIVE' }
   });
@@ -532,7 +531,7 @@ const replacePrinterQr = async (id, data = {}, user = null) => {
         throw new AppError('This QR code has an invalid physical printer mapping.', 403);
       }
       if (!isLegacyPlaceholderDevice(device)) {
-        if (!isMultiPrinterDispatchEnabled()) {
+        if (!isMultiPrinterDispatchEnabled(existingQr.machineId)) {
           throw new AppError('Device-specific QR rotation is locked until per-printer Agent dispatch is enabled.', 503);
         }
         if (!device || device.machineId !== existingQr.machineId || device.status !== 'ACTIVE' || !device.approvedAt || !device.windowsPrinterName) {
@@ -649,7 +648,7 @@ const resolvePrinterQr = async (publicCode) => {
     if (lockedQr.printerDeviceId && (!lockedQr.printer_device_id || lockedQr.printer_device_machine_id !== lockedQr.machine_id)) {
       throw new AppError('This QR code has an invalid physical printer mapping.', 403);
     }
-    if (lockedQr.printerDeviceId && !legacyPlaceholderDevice && !isMultiPrinterDispatchEnabled()) {
+    if (lockedQr.printerDeviceId && !legacyPlaceholderDevice && !isMultiPrinterDispatchEnabled(lockedQr.machine_id)) {
       throw new AppError('This physical printer QR is not active yet. Please contact shop staff.', 503);
     }
 
@@ -797,7 +796,7 @@ const getPublicPrinterQrInfo = async (publicCode) => {
   if (qr.printerDeviceId && (!qr.printerDevice || qr.printerDevice.machineId !== qr.machineId)) {
     throw new AppError('This QR code references an invalid physical printer mapping.', 403);
   }
-  if (qr.printerDeviceId && !legacyPlaceholderDevice && !isMultiPrinterDispatchEnabled()) {
+  if (qr.printerDeviceId && !legacyPlaceholderDevice && !isMultiPrinterDispatchEnabled(qr.machineId)) {
     throw new AppError('This physical printer QR is not active yet. Please contact shop staff.', 503);
   }
   if (qr.printerDeviceId && !legacyPlaceholderDevice) {

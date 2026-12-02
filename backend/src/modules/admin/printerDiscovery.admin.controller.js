@@ -3,6 +3,7 @@ const printerDiscoveryService = require('../../services/printerDiscovery.service
 const printerQrService = require('../../services/printerQr.service');
 const printerDeviceAdminService = require('../../services/printerDeviceAdmin.service');
 const { pushPrinterDeviceRegistrySync } = require('../../services/printerAgentProtocol.service');
+const { isMultiPrinterDispatchEnabled } = require('../../utils/multiPrinterDispatchPolicy');
 
 const listPrinterDiscoveries = async (req, res, next) => {
   try {
@@ -18,6 +19,7 @@ const listApprovedPrinterDevices = async (req, res, next) => {
     const result = await printerDiscoveryService.listApprovedPrinterDevices(req.user, req.query, prisma);
     const devices = result.devices.map((device) => ({
       ...device,
+      deviceQrEnabled: isMultiPrinterDispatchEnabled(device.machineId),
       activeQr: device.activeQr
         ? { ...device.activeQr, targetUrl: printerQrService.getPublicQrUrl(device.activeQr.publicCode) }
         : null
@@ -27,7 +29,7 @@ const listApprovedPrinterDevices = async (req, res, next) => {
       data: {
         ...result,
         devices,
-        deviceQrEnabled: process.env.ENABLE_MULTI_PRINTER_DISPATCH === 'true'
+        deviceQrEnabled: devices.some((device) => device.deviceQrEnabled === true)
       }
     });
   } catch (error) {

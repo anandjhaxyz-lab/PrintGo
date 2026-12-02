@@ -59,7 +59,6 @@ export const PrinterFleetApprovalPanel = ({ currentUser, printerDeviceStatuses =
   const [discoveries, setDiscoveries] = useState([]);
   const [devices, setDevices] = useState([]);
   const [showPendingDiscoveries, setShowPendingDiscoveries] = useState(false);
-  const [deviceQrEnabled, setDeviceQrEnabled] = useState(false);
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState(null);
   const [error, setError] = useState('');
@@ -83,7 +82,6 @@ export const PrinterFleetApprovalPanel = ({ currentUser, printerDeviceStatuses =
       if (typeof onDevicesLoaded === 'function') {
         onDevicesLoaded(loadedDevices);
       }
-      setDeviceQrEnabled(deviceResponse.data?.data?.deviceQrEnabled === true);
     } catch (loadError) {
       setError(loadError.response?.data?.error || loadError.message || 'Could not load printer fleet information.');
     } finally {
@@ -457,7 +455,7 @@ export const PrinterFleetApprovalPanel = ({ currentUser, printerDeviceStatuses =
                     Disabled. New print jobs are blocked for this printer.
                   </div>
                 )}
-                {!deviceQrEnabled ? (
+                {!device.deviceQrEnabled ? (
                   <div style={{ marginTop: '0.75rem', padding: '8px 9px', borderRadius: '8px', background: '#fffbeb', color: '#92400e', fontSize: '0.7rem', lineHeight: 1.45 }}>
                     Device QR activation is locked until per-printer Agent dispatch is released. This prevents a scan from reaching the legacy single-printer route.
                   </div>

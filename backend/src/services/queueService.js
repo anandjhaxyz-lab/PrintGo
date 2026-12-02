@@ -2,6 +2,7 @@ const { Queue, Worker } = require('bullmq');
 const { connection } = require('./redisClient');
 const prisma = require('../utils/prisma');
 const { isValidJobTransition } = require('../utils/stateMachine');
+const { isMultiPrinterDispatchEnabled } = require('../utils/multiPrinterDispatchPolicy');
 
 const isCashAtCounterPayment = (job) =>
   String(job?.payment?.paymentMethod || '').toLowerCase() === 'cash' ||
@@ -212,7 +213,7 @@ const processJob = async (shortId) => {
       const device = dbJob.printerDevice;
       let blockedCode = null;
       let blockedReason = null;
-      if (process.env.ENABLE_MULTI_PRINTER_DISPATCH !== 'true') {
+      if (!isMultiPrinterDispatchEnabled(dbJob.machineId)) {
         blockedCode = 'DISPATCH_FEATURE_DISABLED';
         blockedReason = 'Multi-printer dispatch is disabled. Please contact shop staff for assistance.';
       } else if (
@@ -298,7 +299,7 @@ const processJob = async (shortId) => {
     if (updatedJob?.printerDeviceId) {
       const device = updatedJob.printerDevice;
       const deviceStillValid = Boolean(
-        process.env.ENABLE_MULTI_PRINTER_DISPATCH === 'true' &&
+        isMultiPrinterDispatchEnabled(updatedJob.machineId) &&
         device &&
         device.id === updatedJob.printerDeviceId &&
         device.machineId === updatedJob.machineId &&

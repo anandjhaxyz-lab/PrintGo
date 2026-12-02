@@ -1,4 +1,5 @@
 const DISPATCH_LEASE_TTL_MS = 2 * 60 * 1000;
+const { isMultiPrinterDispatchEnabled } = require('../utils/multiPrinterDispatchPolicy');
 
 /**
  * Verify that an authenticated Agent outcome refers to the exact PrinterDevice
@@ -85,7 +86,7 @@ async function authorizePrinterDeviceDispatch({ socket, prisma, request = {} }) 
     return { accepted: false, code: 'INVALID_DISPATCH_REQUEST' };
   }
 
-  if (process.env.ENABLE_MULTI_PRINTER_DISPATCH !== 'true') {
+  if (!isMultiPrinterDispatchEnabled(socket.machineId)) {
     return respond(false, 'DISPATCH_FEATURE_DISABLED');
   }
 

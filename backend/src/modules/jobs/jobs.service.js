@@ -4,6 +4,7 @@ const AppError = require('../../utils/AppError');
 const logger = require('../../utils/logger');
 const { DEFAULT_PAYMENT_MODE } = require('../../constants/paymentModes');
 const { isValidJobTransition, PRINT_JOB_TRANSITIONS } = require('../../utils/stateMachine');
+const { isMultiPrinterDispatchEnabled } = require('../../utils/multiPrinterDispatchPolicy');
 
 const generateShortId = () => crypto.randomBytes(4).toString('hex');
 
@@ -149,7 +150,7 @@ const createJob = async (jobData) => {
       // Phase 1 backfilled historic Machine QR sessions to an unbound primary
       // placeholder. Preserve those legacy sessions as Machine-scoped jobs.
       if (!isLegacyPlaceholder) {
-        if (process.env.ENABLE_MULTI_PRINTER_DISPATCH !== 'true') {
+        if (!isMultiPrinterDispatchEnabled(resolvedMachineId)) {
           throw new AppError('Multi-printer dispatch is currently disabled. Please use the primary printer.', 403);
         }
         if (
