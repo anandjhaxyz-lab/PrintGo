@@ -69,8 +69,8 @@ const createSession = async (req, res, next) => {
       if (!machine) {
         return next(new AppError('Machine not found', 404));
       }
-      if (machine.status === 'SUSPENDED') {
-        return next(new AppError('Machine is suspended', 403));
+      if (machine.status !== 'ACTIVE') {
+        return next(new AppError('Machine is not active. Please contact shop staff.', 403));
       }
       tempMachineKey = machine.machineKey;
     } else {
@@ -81,6 +81,17 @@ const createSession = async (req, res, next) => {
         tempMachineKey = firstMachine.machineKey;
         logger.info(`No machineId provided for session; falling back to first active machine: ${assignedMachineId}`);
       }
+    }
+
+    // Never persist a customer session without a printer owner. This legacy
+    // kiosk-session path may use an explicitly supplied active Machine or the
+    // first active Machine fallback, but must fail closed when neither exists.
+    // Permanent physical QR sessions use createSessionFromPrinterQr instead.
+    if (!assignedMachineId) {
+      return next(new AppError(
+        'No active printer is configured. Scan the permanent printer QR code or contact shop staff.',
+        503
+      ));
     }
 
     // Generate a cryptographically secure session code (12 hex chars = 6 bytes = 281 trillion combinations)

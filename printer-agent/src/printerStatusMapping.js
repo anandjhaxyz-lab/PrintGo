@@ -1,236 +1,235 @@
 /**
- * Win32_Printer DetectedErrorState mapping & policy:
- * https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-printer
+ * Microsoft Win32_Printer status interpretation & policy.
+ * Reference: https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-printer
  *
- * Values:
- *  0 = Unknown
- *  1 = Other
- *  2 = No Error
- *  3 = Low Paper
- *  4 = No Paper
- *  5 = Low Toner
- *  6 = No Toner
- *  7 = Door Open
- *  8 = Jammed
- *  9 = Offline
- * 10 = Service Requested
- * 11 = Output Bin Full
+ * Windows WMI / CIM Driver Behavior:
+ * On Windows 10/11, standard OEM print drivers (Canon, HP, Epson) default to
+ * DetectedErrorState = 0 ("Unknown") and ExtendedDetectedErrorState = 0 ("Unknown")
+ * when the printer is healthy and idle, rather than explicitly emitting 2 ("No Error").
+ * ExtendedPrinterStatus is similarly reported as 2 ("Unknown" / not reported by driver)
+ * while PrinterStatus is 3 ("Idle").
  *
- * Contextual Health Policy:
- * - Confirmed Healthy: 2 (No Error) -> isError=false, isWarning=false, isBlocking=false, canPrint=true
- * - Warnings: 3 (Low Paper), 5 (Low Toner) -> isError=false, isWarning=true, isBlocking=false, canPrint=true
- * - Confirmed Blocking Errors: 1 (Other), 4 (No Paper), 6 (No Toner), 7 (Door Open),
- *   8 (Jammed), 9 (Offline), 10 (Service Requested), 11 (Output Bin Full) -> isError=true, isBlocking=true
- * - Unknown State (0):
- *   Treated as UNKNOWN, not automatically as a confirmed hardware fault.
- *   Non-blocking for monitor initialization only when:
- *     1) Queue is NOT offline (workOffline === false)
- *     2) Queue state is consistent with Ready/Idle (3) or Printing (4)
- *     3) For Network printers, TCP connectivity to printer endpoint succeeds.
- *   Does not convert unknown state into false claim that paper or toner is OK.
+ * Safe Mapping Policy:
+ * - When interpreted alone, DetectedErrorState = 0 remains blocking/unknown because
+ *   in isolation it carries no proof of idle health.
+ * - Only evaluatePrinterReadiness(fullTelemetry) may accept code 0 as healthy, and ONLY
+ *   when corroborated by WorkOffline === false, PrinterStatus === 3 (Idle), and
+ *   ExtendedPrinterStatus === 2 or 3.
+ * - Missing, null, whitespace, fractional/decimal, non-numeric or contradictory telemetry
+ *   fails closed.
+ * - Genuine error states (codes 1, 4, 6, 7, 8, 9, 10, 11) remain strictly blocking.
+ * - Warnings (codes 3 Low Paper, 5 Low Toner) set isWarning=true without blocking dispatch.
  */
 
 const WIN32_DETECTED_ERROR_STATE = Object.freeze({
-  0: { code: 0, name: 'Unknown', isError: false, isWarning: false, isBlocking: false, isUnknown: true, message: 'Printer State Unknown', reason: 'PRINTER_STATE_UNKNOWN' },
-  1: { code: 1, name: 'Other', isError: true, isWarning: false, isBlocking: true, isUnknown: false, message: 'Printer Error', reason: 'PRINTER_ERROR_STATE' },
-  2: { code: 2, name: 'No Error', isError: false, isWarning: false, isBlocking: false, isUnknown: false, message: '', reason: null },
-  3: { code: 3, name: 'Low Paper', isError: false, isWarning: true, isBlocking: false, isUnknown: false, message: 'Low Paper', reason: null },
-  4: { code: 4, name: 'No Paper', isError: true, isWarning: false, isBlocking: true, isUnknown: false, message: 'Out of Paper', reason: 'PRINTER_NO_PAPER' },
-  5: { code: 5, name: 'Low Toner', isError: false, isWarning: true, isBlocking: false, isUnknown: false, message: 'Low Toner', reason: null },
-  6: { code: 6, name: 'No Toner', isError: true, isWarning: false, isBlocking: true, isUnknown: false, message: 'No Toner', reason: 'PRINTER_NO_TONER' },
-  7: { code: 7, name: 'Door Open', isError: true, isWarning: false, isBlocking: true, isUnknown: false, message: 'Door Open', reason: 'PRINTER_DOOR_OPEN' },
-  8: { code: 8, name: 'Jammed', isError: true, isWarning: false, isBlocking: true, isUnknown: false, message: 'Paper Jam', reason: 'PRINTER_PAPER_JAM' },
-  9: { code: 9, name: 'Offline', isError: true, isWarning: false, isBlocking: true, isUnknown: false, message: 'Printer Offline', reason: 'PRINTER_OFFLINE' },
-  10: { code: 10, name: 'Service Requested', isError: true, isWarning: false, isBlocking: true, isUnknown: false, message: 'Service Requested', reason: 'PRINTER_SERVICE_REQUESTED' },
-  11: { code: 11, name: 'Output Bin Full', isError: true, isWarning: false, isBlocking: true, isUnknown: false, message: 'Output Bin Full', reason: 'PRINTER_OUTPUT_BIN_FULL' }
+  0: { code: 0, name: 'Unknown', isError: true, isWarning: false, isBlocking: true, message: 'Printer State Unknown', reason: 'PRINTER_STATE_UNKNOWN' },
+  1: { code: 1, name: 'Other', isError: true, isWarning: false, isBlocking: true, message: 'Printer Error', reason: 'PRINTER_ERROR_STATE' },
+  2: { code: 2, name: 'No Error', isError: false, isWarning: false, isBlocking: false, message: '', reason: null },
+  3: { code: 3, name: 'Low Paper', isError: false, isWarning: true, isBlocking: false, message: 'Low Paper', reason: null },
+  4: { code: 4, name: 'No Paper', isError: true, isWarning: false, isBlocking: true, message: 'Out of Paper', reason: 'PRINTER_NO_PAPER' },
+  5: { code: 5, name: 'Low Toner', isError: false, isWarning: true, isBlocking: false, message: 'Low Toner', reason: null },
+  6: { code: 6, name: 'No Toner', isError: true, isWarning: false, isBlocking: true, message: 'No Toner', reason: 'PRINTER_NO_TONER' },
+  7: { code: 7, name: 'Door Open', isError: true, isWarning: false, isBlocking: true, message: 'Door Open', reason: 'PRINTER_DOOR_OPEN' },
+  8: { code: 8, name: 'Jammed', isError: true, isWarning: false, isBlocking: true, message: 'Paper Jam', reason: 'PRINTER_PAPER_JAM' },
+  9: { code: 9, name: 'Offline', isError: true, isWarning: false, isBlocking: true, message: 'Printer Offline', reason: 'PRINTER_OFFLINE' },
+  10: { code: 10, name: 'Service Requested', isError: true, isWarning: false, isBlocking: true, message: 'Service Requested', reason: 'PRINTER_SERVICE_REQUESTED' },
+  11: { code: 11, name: 'Output Bin Full', isError: true, isWarning: false, isBlocking: true, message: 'Output Bin Full', reason: 'PRINTER_OUTPUT_BIN_FULL' }
 });
 
-function interpretDetectedErrorState(rawState) {
-  if (rawState === null || rawState === undefined || rawState === '') {
-    return null;
+const WIN32_EXTENDED_DETECTED_ERROR_STATE = Object.freeze({
+  0: { code: 0, name: 'Unknown', isError: true, isWarning: false, isBlocking: true, message: 'Printer State Unknown', reason: 'PRINTER_STATE_UNKNOWN' },
+  1: { code: 1, name: 'Other', isError: true, isWarning: false, isBlocking: true, message: 'Printer Error', reason: 'PRINTER_ERROR_STATE' },
+  2: { code: 2, name: 'No Error', isError: false, isWarning: false, isBlocking: false, message: '', reason: null },
+  3: { code: 3, name: 'Low Paper', isError: false, isWarning: true, isBlocking: false, message: 'Low Paper', reason: null },
+  4: { code: 4, name: 'No Paper', isError: true, isWarning: false, isBlocking: true, message: 'Out of Paper', reason: 'PRINTER_NO_PAPER' },
+  5: { code: 5, name: 'Low Toner', isError: false, isWarning: true, isBlocking: false, message: 'Low Toner', reason: null },
+  6: { code: 6, name: 'No Toner', isError: true, isWarning: false, isBlocking: true, message: 'No Toner', reason: 'PRINTER_NO_TONER' },
+  7: { code: 7, name: 'Door Open', isError: true, isWarning: false, isBlocking: true, message: 'Door Open', reason: 'PRINTER_DOOR_OPEN' },
+  8: { code: 8, name: 'Jammed', isError: true, isWarning: false, isBlocking: true, message: 'Paper Jam', reason: 'PRINTER_PAPER_JAM' },
+  9: { code: 9, name: 'Service Requested', isError: true, isWarning: false, isBlocking: true, message: 'Service Requested', reason: 'PRINTER_SERVICE_REQUESTED' },
+  10: { code: 10, name: 'Output Bin Full', isError: true, isWarning: false, isBlocking: true, message: 'Output Bin Full', reason: 'PRINTER_OUTPUT_BIN_FULL' },
+  11: { code: 11, name: 'Paper Problem', isError: true, isWarning: false, isBlocking: true, message: 'Paper Problem', reason: 'PRINTER_PAPER_PROBLEM' },
+  12: { code: 12, name: 'Cannot Print Page', isError: true, isWarning: false, isBlocking: true, message: 'Cannot Print Page', reason: 'PRINTER_CANNOT_PRINT_PAGE' },
+  13: { code: 13, name: 'User Intervention Required', isError: true, isWarning: false, isBlocking: true, message: 'User Intervention Required', reason: 'PRINTER_USER_INTERVENTION' },
+  14: { code: 14, name: 'Out of Memory', isError: true, isWarning: false, isBlocking: true, message: 'Printer Out of Memory', reason: 'PRINTER_OUT_OF_MEMORY' },
+  15: { code: 15, name: 'Server Unknown', isError: true, isWarning: false, isBlocking: true, message: 'Printer Server Unknown', reason: 'PRINTER_SERVER_UNKNOWN' }
+});
+
+function parseStrictInteger(raw) {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || !Number.isInteger(raw)) return null;
+    return raw;
   }
-  const numericState = Number(rawState);
-  if (!Number.isFinite(numericState)) {
-    return null;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed || !/^-?\d+$/.test(trimmed)) return null;
+    const num = Number(trimmed);
+    if (!Number.isFinite(num) || !Number.isInteger(num)) return null;
+    return num;
   }
-  const stateCode = Math.trunc(numericState);
-  if (Object.prototype.hasOwnProperty.call(WIN32_DETECTED_ERROR_STATE, stateCode)) {
-    return WIN32_DETECTED_ERROR_STATE[stateCode];
+  return null;
+}
+
+function interpret(raw, table) {
+  const code = parseStrictInteger(raw);
+  if (code === null) return null;
+  if (Object.prototype.hasOwnProperty.call(table, code)) {
+    return table[code];
   }
-  // Unrecognized numeric value: fail closed as error
   return {
-    code: stateCode,
+    code,
     name: 'Unrecognized',
     isError: true,
     isWarning: false,
     isBlocking: true,
-    isUnknown: false,
     message: 'Printer Error',
     reason: 'PRINTER_ERROR_STATE'
   };
 }
 
+function interpretDetectedErrorState(raw) {
+  return interpret(raw, WIN32_DETECTED_ERROR_STATE);
+}
+
+function interpretExtendedDetectedErrorState(raw) {
+  return interpret(raw, WIN32_EXTENDED_DETECTED_ERROR_STATE);
+}
+
+function unknownState(label) {
+  return {
+    code: null,
+    name: 'Unknown',
+    isError: true,
+    isWarning: false,
+    isBlocking: true,
+    message: label + ' Unknown',
+    reason: 'PRINTER_STATE_UNKNOWN'
+  };
+}
+
+function getFieldValue(record, camelKey, pascalKey) {
+  if (!record || typeof record !== 'object') return undefined;
+  if (record[camelKey] !== undefined) return record[camelKey];
+  if (pascalKey && record[pascalKey] !== undefined) return record[pascalKey];
+  return undefined;
+}
+
 /**
- * Evaluates contextual printer health combining WMI DetectedErrorState,
- * WorkOffline attribute, Windows queue status (PrinterStatus), connection type,
- * and optional network connectivity probe result.
+ * Evaluates full printer telemetry and returns whether the printer is ready to print.
  *
- * @param {Object} context
- * @param {number|null} context.detectedErrorState - WMI DetectedErrorState (0..11)
- * @param {boolean} [context.workOffline=false] - WMI WorkOffline flag
- * @param {number|null} [context.printerStatus=null] - WMI PrinterStatus (3=Idle, 4=Printing, etc.)
- * @param {'USB'|'Network'|'Unknown'} [context.connectionType='Unknown']
- * @param {boolean|null} [context.networkOnline=null] - Result of TCP connectivity check (for Network printers)
- * @param {string|null} [context.networkError=null] - Error code from TCP connectivity check
- * @returns {{
- *   canPrint: boolean,
- *   isError: boolean,
- *   isWarning: boolean,
- *   isUnknown: boolean,
- *   message: string,
- *   reason: string | null,
- *   paperStatus: 'OK' | 'LOW' | 'OUT' | 'UNKNOWN',
- *   tonerStatus: 'OK' | 'LOW' | 'OUT' | 'UNKNOWN'
- * }}
+ * Strict Corroboration Rules:
+ * 1. WorkOffline must be explicitly false (boolean).
+ * 2. PrinterStatus must be 3 (Idle).
+ * 3. ExtendedPrinterStatus must be 2 (Unknown / driver default) or 3 (Idle).
+ * 4. DetectedErrorState and ExtendedDetectedErrorState must be valid non-blocking codes.
+ *    Only in this corroborated context is code 0 ("Unknown") accepted as non-blocking idle.
+ * 5. Any missing, whitespace, decimal, busy, paused, offline, or genuine error condition
+ *    strictly fails closed.
+ *
+ * @param {Object} record Telemetry record containing status fields
+ * @returns {{canPrint: boolean, isError: boolean, isWarning: boolean, reason: string|null, message: string}}
  */
-function evaluateContextualPrinterHealth(context = {}) {
-  const {
-    detectedErrorState = null,
-    workOffline = false,
-    printerStatus = null,
-    connectionType = 'Unknown',
-    networkOnline = null,
-    networkError = null
-  } = context;
-
-  // 1. WorkOffline is strictly blocking under all conditions
+function evaluatePrinterReadiness(record = {}) {
+  // 1. WorkOffline verification
+  const workOffline = getFieldValue(record, 'workOffline', 'WorkOffline');
   if (workOffline === true) {
+    return { canPrint: false, isError: true, isWarning: false, reason: 'PRINTER_OFFLINE', message: 'Printer Offline' };
+  }
+  if (workOffline !== false) {
+    return { canPrint: false, isError: true, isWarning: false, reason: 'PRINTER_STATE_UNKNOWN', message: 'Printer WorkOffline State Unknown' };
+  }
+
+  // 2. PrinterStatus verification (must be numeric 3 Idle)
+  const rawPrinterStatus = getFieldValue(record, 'printerStatus', 'PrinterStatus');
+  const printerStatusCode = parseStrictInteger(rawPrinterStatus);
+  if (printerStatusCode === null) {
+    return { canPrint: false, isError: true, isWarning: false, reason: 'PRINTER_STATE_UNKNOWN', message: 'Printer Status Unknown' };
+  }
+  if (printerStatusCode !== 3) {
+    const isBusy = printerStatusCode === 4 || printerStatusCode === 5;
     return {
       canPrint: false,
       isError: true,
       isWarning: false,
-      isUnknown: false,
-      message: 'Printer Offline',
-      reason: 'PRINTER_OFFLINE',
-      paperStatus: 'UNKNOWN',
-      tonerStatus: 'UNKNOWN'
+      reason: isBusy ? 'PRINTER_BUSY' : 'PRINTER_STATUS_NOT_IDLE',
+      message: isBusy ? 'Printer Busy' : 'Printer Status Not Verified'
     };
   }
 
-  // 2. Evaluate explicit WMI error state if present
-  const errorState = interpretDetectedErrorState(detectedErrorState);
-
-  // 2a. Explicit hardware errors (1, 4, 6, 7, 8, 9, 10, 11, or unrecognized)
-  if (errorState && errorState.isBlocking) {
-    return {
-      canPrint: false,
-      isError: true,
-      isWarning: false,
-      isUnknown: false,
-      message: errorState.message,
-      reason: errorState.code === 9 ? 'PRINTER_OFFLINE' : (errorState.reason || 'PRINTER_ERROR_STATE'),
-      diagnosticReason: errorState.reason || 'PRINTER_ERROR_STATE',
-      paperStatus: errorState.code === 4 ? 'OUT' : 'UNKNOWN',
-      tonerStatus: errorState.code === 6 ? 'OUT' : 'UNKNOWN'
-    };
+  // 3. ExtendedPrinterStatus verification (must be 2 Unknown/Default or 3 Idle)
+  const rawExtendedPrinterStatus = getFieldValue(record, 'extendedPrinterStatus', 'ExtendedPrinterStatus');
+  const extendedPrinterStatusCode = parseStrictInteger(rawExtendedPrinterStatus);
+  if (extendedPrinterStatusCode === null) {
+    return { canPrint: false, isError: true, isWarning: false, reason: 'PRINTER_STATE_UNKNOWN', message: 'Extended Printer Status Unknown' };
+  }
+  const isBusyExt = extendedPrinterStatusCode === 4 || extendedPrinterStatusCode === 5 ||
+    extendedPrinterStatusCode === 10 || extendedPrinterStatusCode === 12 ||
+    extendedPrinterStatusCode === 13 || extendedPrinterStatusCode === 17;
+  if (isBusyExt) {
+    return { canPrint: false, isError: true, isWarning: false, reason: 'PRINTER_BUSY', message: 'Printer Busy' };
+  }
+  if (extendedPrinterStatusCode === 7) {
+    return { canPrint: false, isError: true, isWarning: false, reason: 'PRINTER_OFFLINE', message: 'Printer Offline' };
+  }
+  if (extendedPrinterStatusCode === 8) {
+    return { canPrint: false, isError: true, isWarning: false, reason: 'PRINTER_PAUSED', message: 'Printer Paused' };
+  }
+  if (extendedPrinterStatusCode !== 2 && extendedPrinterStatusCode !== 3) {
+    return { canPrint: false, isError: true, isWarning: false, reason: 'PRINTER_STATUS_NOT_IDLE', message: 'Printer Status Not Verified' };
   }
 
-  // 2b. Confirmed healthy (code 2: No Error)
-  if (errorState && errorState.code === 2) {
-    return {
-      canPrint: true,
-      isError: false,
-      isWarning: false,
-      isUnknown: false,
-      message: '',
-      reason: null,
-      paperStatus: 'OK',
-      tonerStatus: 'OK'
-    };
+  // 4. DetectedErrorState and ExtendedDetectedErrorState verification
+  const rawDetected = getFieldValue(record, 'detectedErrorState', 'DetectedErrorState');
+  const rawExtendedDetected = getFieldValue(record, 'extendedDetectedErrorState', 'ExtendedDetectedErrorState');
+
+  const detectedCode = parseStrictInteger(rawDetected);
+  if (detectedCode === null) {
+    return { canPrint: false, isError: true, isWarning: false, reason: 'PRINTER_STATE_UNKNOWN', message: 'Detected Error State Unknown' };
   }
 
-  // 2c. Non-blocking consumable warnings (code 3: Low Paper, code 5: Low Toner)
-  if (errorState && (errorState.code === 3 || errorState.code === 5)) {
-    return {
-      canPrint: true,
-      isError: false,
-      isWarning: true,
-      isUnknown: false,
-      message: errorState.message,
-      reason: null,
-      paperStatus: errorState.code === 3 ? 'LOW' : 'OK',
-      tonerStatus: errorState.code === 5 ? 'LOW' : 'OK'
-    };
+  const extendedDetectedCode = parseStrictInteger(rawExtendedDetected);
+  if (extendedDetectedCode === null) {
+    return { canPrint: false, isError: true, isWarning: false, reason: 'PRINTER_STATE_UNKNOWN', message: 'Extended Detected Error State Unknown' };
   }
 
-  // 3. WMI Unknown state (code 0) or unpopulated state (null/undefined)
-  // Check queue status: must be consistent with Ready/Idle (3) or Printing (4) if reported
-  if (printerStatus !== null && printerStatus !== undefined) {
-    const numericStatus = Number(printerStatus);
-    // In Win32_Printer: 3 = Idle, 4 = Printing
-    if (numericStatus !== 3 && numericStatus !== 4) {
-      return {
-        canPrint: false,
-        isError: true,
-        isWarning: false,
-        isUnknown: true,
-        message: 'Printer Queue Not Ready',
-        reason: 'PRINTER_QUEUE_NOT_READY',
-        paperStatus: 'UNKNOWN',
-        tonerStatus: 'UNKNOWN'
-      };
-    }
+  const detected = interpretDetectedErrorState(detectedCode);
+  const extendedError = interpretExtendedDetectedErrorState(extendedDetectedCode);
+
+  // In this corroborated idle context (WorkOffline=false, PrinterStatus=3, ExtendedPrinterStatus=2|3),
+  // explicit code 0 ("Unknown / No Error Reported") is recognized as non-blocking idle.
+  const detectedIsBlocking = detectedCode === 0 ? false : detected.isBlocking;
+  const extendedIsBlocking = extendedDetectedCode === 0 ? false : extendedError.isBlocking;
+
+  if (detectedIsBlocking) {
+    return { canPrint: false, isError: true, isWarning: false, reason: detected.reason, message: detected.message };
+  }
+  if (extendedIsBlocking) {
+    return { canPrint: false, isError: true, isWarning: false, reason: extendedError.reason, message: extendedError.message };
   }
 
-  // 4. Network printer specific connectivity requirements
-  if (connectionType === 'Network') {
-    // If a required network check was performed and failed
-    if (networkOnline === false) {
-      const isTimeout = networkError === 'TIMED_OUT';
-      return {
-        canPrint: false,
-        isError: true,
-        isWarning: false,
-        isUnknown: false,
-        message: isTimeout ? 'Network Connectivity Timeout' : 'Network Printer Unreachable',
-        reason: isTimeout ? 'NETWORK_TIMEOUT' : 'NETWORK_UNREACHABLE',
-        paperStatus: 'UNKNOWN',
-        tonerStatus: 'UNKNOWN'
-      };
-    }
-
-    // Network printer with confirmed TCP connectivity (or pending non-blocking verification)
-    // Preserves distinguishable diagnostic reason 'PRINTER_STATE_UNKNOWN'
-    // Does NOT falsely claim paper or toner is OK
-    return {
-      canPrint: true,
-      isError: false,
-      isWarning: false,
-      isUnknown: true,
-      message: '',
-      reason: 'PRINTER_STATE_UNKNOWN',
-      paperStatus: 'UNKNOWN',
-      tonerStatus: 'UNKNOWN'
-    };
+  const isWarning = Boolean(detected.isWarning || extendedError.isWarning);
+  let message = '';
+  if (detectedIsBlocking || detected.isWarning) {
+    message = detected.message;
+  } else if (extendedIsBlocking || extendedError.isWarning) {
+    message = extendedError.message;
   }
 
-  // 5. USB printer with WMI Unknown:
-  // Queue is not offline, queue is ready/idle. Eligible for monitor initialization.
-  // Preserves distinguishable diagnostic reason and UNKNOWN consumable state.
   return {
     canPrint: true,
     isError: false,
-    isWarning: false,
-    isUnknown: true,
-    message: '',
-    reason: 'PRINTER_STATE_UNKNOWN',
-    paperStatus: 'UNKNOWN',
-    tonerStatus: 'UNKNOWN'
+    isWarning,
+    reason: null,
+    message
   };
 }
 
 module.exports = {
   WIN32_DETECTED_ERROR_STATE,
+  WIN32_EXTENDED_DETECTED_ERROR_STATE,
+  parseStrictInteger,
   interpretDetectedErrorState,
-  evaluateContextualPrinterHealth
+  interpretExtendedDetectedErrorState,
+  evaluatePrinterReadiness
 };

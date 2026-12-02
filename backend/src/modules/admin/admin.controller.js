@@ -70,6 +70,10 @@ exports.getAllMachines = async (req, res, next) => {
         printerStatuses: {
           take: 1,
           orderBy: { timestamp: 'desc' }
+        },
+        printerDevices: {
+          where: { status: 'ACTIVE' },
+          orderBy: { sortOrder: 'asc' }
         }
       },
       orderBy: { createdAt: 'desc' }
@@ -78,8 +82,12 @@ exports.getAllMachines = async (req, res, next) => {
     const machinesWithAvailability = machines.map(m => {
       const latestStatus = m.printerStatuses?.[0] || null;
       const availability = computePrinterAvailability(m, latestStatus);
+      const safeMachine = { ...m };
+      // Machine keys authenticate printer-agent Socket.IO connections. They
+      // are returned once by POST /api/machines at provisioning, never by GET.
+      delete safeMachine.machineKey;
       return {
-        ...m,
+        ...safeMachine,
         isOnline: availability.isReady,
         agentOnline: availability.agentOnline,
         hardwareStatus: availability.status,

@@ -55,7 +55,7 @@ const PrinterDeviceHealthStatus = ({ device, liveStatus, nowMs }) => {
   );
 };
 
-export const PrinterFleetApprovalPanel = ({ currentUser, printerDeviceStatuses = {}, onDevicesLoaded }) => {
+export const PrinterFleetApprovalPanel = ({ currentUser, printerDeviceStatuses = {}, refreshKey = 0, onDevicesLoaded }) => {
   const [discoveries, setDiscoveries] = useState([]);
   const [devices, setDevices] = useState([]);
   const [showPendingDiscoveries, setShowPendingDiscoveries] = useState(false);
@@ -93,7 +93,7 @@ export const PrinterFleetApprovalPanel = ({ currentUser, printerDeviceStatuses =
 
   useEffect(() => {
     loadFleet();
-  }, [loadFleet]);
+  }, [loadFleet, refreshKey]);
 
   useEffect(() => {
     const clockInterval = setInterval(() => setTelemetryClockMs(Date.now()), 15_000);

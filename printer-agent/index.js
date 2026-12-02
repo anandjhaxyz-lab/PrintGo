@@ -22,17 +22,29 @@ const JobJournal = require('./src/journal');
 const { PrinterFleetManager } = require('./src/printerFleetManager');
 const { PrinterDeviceQueue } = require('./src/printerDeviceQueue');
 const { PrinterDispatchAuthorizer } = require('./src/dispatchAuthorization');
-const { discoverWindowsPrinters } = require('./src/windowsPrinterDiscovery');
+const {
+  discoverWindowsPrinters,
+  normalizeDiscoveryTimeoutMs
+} = require('./src/windowsPrinterDiscovery');
 const {
   buildAgentHello,
   validatePrinterDeviceRegistry
 } = require('./src/agentProtocol');
+const {
+  parseDiscoveryModeConfig,
+  evaluatePrintJobSafety
+} = require('./src/discoveryMode');
 const journal = new JobJournal();
 if (journal.isCorrupted || !journal.secret) {
   console.error(`🚨 CRITICAL: Journal integrity / security context check failed: ${journal.corruptionReason || 'Missing secret'}`);
   console.error(`🚨 Agent running in LOCKED mode: all physical dispatches will be refused.`);
 }
 const agentPackage = require('./package.json');
+const discoveryModeConfig = parseDiscoveryModeConfig();
+if (!discoveryModeConfig.isValid) {
+  console.error(`🔥 CRITICAL CONFIG ERROR: ${discoveryModeConfig.error}`);
+  console.error('Fails closed: DISCOVERY_ONLY mode enforced; all print jobs will be refused.');
+}
 
 process.on('uncaughtException', (err) => {
   console.error('🔥 CRITICAL ERROR: Uncaught Exception:', err);
@@ -58,6 +70,10 @@ if (PRINTER_NAME && !/^[a-zA-Z0-9_\-\s\(\)\.]+$/.test(PRINTER_NAME)) {
 
 // P3-003: Printer Compatibility & Driver Validation
 async function validatePrinter() {
+    if (discoveryModeConfig.isDiscoveryOnly) {
+        console.log(`\n🔍  Running in DISCOVERY-ONLY MODE. Skipping physical printer validation.`);
+        return;
+    }
     if (PRINTER_NAME === 'SimulationMode') {
         console.log(`\n🖨️  Running in SIMULATION MODE. Skipping printer validation.`);
         return;
@@ -84,6 +100,9 @@ if (PRINTER_NAME) {
 }
 
 console.log(`🖨️  PrintGo Enterprise Printer Agent Starting...`);
+if (discoveryModeConfig.isDiscoveryOnly) {
+  console.log(`🔒 DISCOVERY_ONLY mode is ACTIVE. All physical and simulated printing is completely disabled.`);
+}
 console.log(`🔗 Connecting to cloud backend: ${BACKEND_URL}`);
 
 const tempDir = path.join(__dirname, 'temp');
@@ -133,6 +152,12 @@ let fleetManager = null;
 let latestRegistryIssuedAt = 0;
 let pendingRegistryRefresh = null;
 
+const disposeCurrentFleetManager = () => {
+  if (fleetManager && typeof fleetManager.cancelPendingStatusChecks === 'function') {
+    fleetManager.cancelPendingStatusChecks();
+  }
+};
+
 const settleRegistryRefresh = (requestId, accepted, details = {}) => {
   const pending = pendingRegistryRefresh;
   if (!pending || pending.requestId !== requestId) return false;
@@ -180,6 +205,7 @@ const requestLatestPrinterRegistry = () => {
   return promise;
 };
 socket.on('connect', () => {
+  disposeCurrentFleetManager();
   console.log(`✅ Connected to cloud backend! (Socket ID: ${socket.id})`);
   fleetProtocolAccepted = false;
   fleetManager = null;
@@ -252,7 +278,11 @@ socket.on('printer_device_registry', async (payload) => {
       throw new Error('Backend PrinterDevice registry is missing a valid issuedAt timestamp.');
     }
     const devices = validatePrinterDeviceRegistry(payload, registeredMachineId);
-    const discoveredPrinters = await discoverWindowsPrinters({ execFile });
+    const discoveryOptions = {
+      execFile,
+      timeoutMs: normalizeDiscoveryTimeoutMs(process.env.DISCOVERY_TIMEOUT_MS)
+    };
+    const discoveredPrinters = await discoverWindowsPrinters(discoveryOptions);
 
     const nextFleetManager = new PrinterFleetManager({
       maxDevices: 10,
@@ -280,6 +310,7 @@ socket.on('printer_device_registry', async (payload) => {
       }
       return;
     }
+    disposeCurrentFleetManager();
     latestRegistryIssuedAt = registryIssuedAt;
     fleetManager = nextFleetManager;
 
@@ -305,6 +336,7 @@ socket.on('printer_device_registry', async (payload) => {
   } catch (error) {
     // Fail closed: a bad registry or Windows inventory cannot enable a printer.
     if (!Number.isFinite(Date.parse(payload?.issuedAt)) || Date.parse(payload.issuedAt) >= latestRegistryIssuedAt) {
+      disposeCurrentFleetManager();
       fleetManager = null;
     }
     console.error(`❌ Multi-printer registry synchronization failed: ${error.message}`);
@@ -343,6 +375,7 @@ socket.on('machine_suspended', (data) => {
 
 socket.on('disconnect', () => {
   fleetProtocolAccepted = false;
+  disposeCurrentFleetManager();
   fleetManager = null;
   if (pendingRegistryRefresh) {
     settleRegistryRefresh(pendingRegistryRefresh.requestId, false, {
@@ -495,6 +528,18 @@ socket.on('physical_print_job', (jobData) => {
     return;
   }
 
+  // --- DISCOVERY_ONLY SAFETY GUARD ---
+  const safetyCheck = evaluatePrintJobSafety(jobData, discoveryModeConfig);
+  if (safetyCheck.blocked) {
+    console.warn(`🛑 DISCOVERY_ONLY GUARD: Refused print job ${jobId}. ${safetyCheck.reason}`);
+    socket.emit('print_spooler_error', {
+      jobId,
+      error: safetyCheck.reason,
+      ...safetyCheck.deviceBinding
+    });
+    return;
+  }
+
   const rawPrinterDeviceId = jobData?.printerDeviceId;
   const hasDeviceId = rawPrinterDeviceId !== undefined && rawPrinterDeviceId !== null;
   const laneQueueName = hasDeviceId ? jobData?.windowsPrinterName : PRINTER_NAME;
@@ -532,6 +577,18 @@ const processPhysicalPrintJob = async (jobData) => {
   // Command Injection Prevention (P0)
   if (!jobData.jobId || !/^[a-zA-Z0-9_-]+$/.test(jobData.jobId)) {
     console.error(`❌ REJECTED Job: Invalid jobId format (potential injection): ${jobData.jobId}`);
+    return;
+  }
+
+  // Defense-in-depth discovery-only guard
+  const safetyCheck = evaluatePrintJobSafety(jobData, discoveryModeConfig);
+  if (safetyCheck.blocked) {
+    console.warn(`🛑 DISCOVERY_ONLY GUARD: processPhysicalPrintJob refused dispatch for job ${jobData.jobId}. ${safetyCheck.reason}`);
+    socket.emit('print_spooler_error', {
+      jobId: jobData.jobId,
+      error: safetyCheck.reason,
+      ...safetyCheck.deviceBinding
+    });
     return;
   }
 
@@ -614,6 +671,7 @@ const processPhysicalPrintJob = async (jobData) => {
   let targetSpoolerMonitor = spoolerMonitor;
   let dispatchLeaseAuthorization = null;
   let stopDispatchLeaseRenewal = null;
+  let driverHandoffAttempted = false;
 
   try {
     if (deviceBound) {
@@ -791,7 +849,16 @@ const processPhysicalPrintJob = async (jobData) => {
           printerName: targetPrinterName,
           settings: jobData.settings
         });
+        driverHandoffAttempted = true;
         await ptp.print(printFilePath, printOptions);
+
+        if (dispatchLeaseAuthorization) {
+          const renewalStatus = dispatchAuthorizer.getLeaseRenewalStatus(dispatchLeaseAuthorization);
+          if (!renewalStatus || renewalStatus.active !== true || renewalStatus.hadFailure || renewalStatus.invalidated || renewalStatus.renewed !== true) {
+            const code = renewalStatus?.lastError || 'LEASE_RENEWAL_STATE_UNAVAILABLE';
+            throw new Error(`Dispatch lease renewal became uncertain during driver handoff: ${code}`);
+          }
+        }
         if (stopDispatchLeaseRenewal) {
           stopDispatchLeaseRenewal();
           stopDispatchLeaseRenewal = null;
@@ -860,13 +927,23 @@ const processPhysicalPrintJob = async (jobData) => {
       stopDispatchLeaseRenewal = null;
     }
     console.error(`❌ ERROR processing Job ${jobData.jobId}:`, error.message);
-    const journalEntry = journal.getJob(jobData.jobId);
-    const mayHaveReachedDriver = journalEntry && [
-      'DISPATCH_INTENT',
-      'DISPATCHED_TO_SPOOLER',
-      'SPOOLER_ACCEPTED',
-      'SPOOLING'
-    ].includes(journalEntry.state);
+    let journalEntry = null;
+    let journalReadFailed = false;
+    try {
+      journalEntry = journal.getJob(jobData.jobId);
+    } catch (journalReadError) {
+      journalReadFailed = true;
+      console.error('Journal lookup failed while classifying print outcome:', journalReadError.message);
+    }
+    const mayHaveReachedDriver = driverHandoffAttempted ||
+      journal.isCorrupted === true ||
+      journalReadFailed ||
+      (journalEntry && [
+        'DISPATCH_INTENT',
+        'DISPATCHED_TO_SPOOLER',
+        'SPOOLER_ACCEPTED',
+        'SPOOLING'
+      ].includes(journalEntry.state));
 
     if (mayHaveReachedDriver) {
       socket.emit('print_physical_ambiguous', {
@@ -903,3 +980,14 @@ setInterval(async () => {
     console.error(`⚠️  Keep-Alive ping failed: ${error.message}`);
   }
 }, 10 * 60 * 1000); // 10 minutes
+
+module.exports = {
+  socket,
+  discoveryModeConfig,
+  dispatchAuthorizer,
+  activePrintJobIds,
+  printerDeviceQueue,
+  processPhysicalPrintJob,
+  getFleetManager: () => fleetManager,
+  validatePrinter
+};

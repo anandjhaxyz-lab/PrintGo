@@ -220,9 +220,18 @@ async function handlePrinterAgentHello({ socket, prisma, logger, payload }) {
 
   // A repeated malformed hello must revoke any previously negotiated fleet capability.
   socket.agentProtocol = null;
+  const rawConnectionId = payload?.connectionId;
+  const connectionId = rawConnectionId === undefined || rawConnectionId === null
+    ? null
+    : (typeof rawConnectionId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(rawConnectionId) ? rawConnectionId : null);
+  if (rawConnectionId !== undefined && rawConnectionId !== null && !connectionId) {
+    const rejected = { accepted: false, code: 'INVALID_CONNECTION_ID', reason: 'Agent connection identity is invalid.' };
+    socket.emit('printer_agent_hello_ack', rejected);
+    return rejected;
+  }
   const hello = validateAgentHello(payload);
   if (!hello.accepted) {
-    socket.emit('printer_agent_hello_ack', hello);
+    socket.emit('printer_agent_hello_ack', { ...hello, ...(connectionId ? { connectionId } : {}) });
     return hello;
   }
 
@@ -232,6 +241,7 @@ async function handlePrinterAgentHello({ socket, prisma, logger, payload }) {
     installationId: hello.installationId,
     journalSchemaVersion: hello.journalSchemaVersion,
     supportsMultiPrinter: hello.supportsMultiPrinter,
+    ...(connectionId ? { connectionId } : {}),
     connectedAt: new Date()
   };
 
@@ -241,7 +251,8 @@ async function handlePrinterAgentHello({ socket, prisma, logger, payload }) {
     machineId: socket.machineId,
     supportsMultiPrinter: hello.supportsMultiPrinter,
     maxPrinters: hello.maxPrinters,
-    journalSchemaVersion: hello.journalSchemaVersion
+    journalSchemaVersion: hello.journalSchemaVersion,
+    ...(connectionId ? { connectionId } : {})
   });
 
   if (!hello.supportsMultiPrinter) {
@@ -254,12 +265,14 @@ async function handlePrinterAgentHello({ socket, prisma, logger, payload }) {
       protocolVersion: AGENT_PROTOCOL_VERSION,
       machineId: socket.machineId,
       issuedAt: new Date().toISOString(),
+      ...(connectionId ? { connectionId } : {}),
       devices
     });
     return { accepted: true, supportsMultiPrinter: true, deviceCount: devices.length };
   } catch (error) {
     logger?.error?.(`Failed to load PrinterDevice registry for Machine ${socket.machineId}:`, error);
     socket.emit('printer_device_registry_error', {
+      ...(connectionId ? { connectionId } : {}),
       code: error.code || 'REGISTRY_UNAVAILABLE',
       retryable: true,
       message: 'Printer registry could not be loaded. Existing legacy printer operation is unchanged.'
@@ -275,6 +288,7 @@ async function handlePrinterDeviceRegistryRequest({ socket, prisma, logger, requ
   if (socket.agentProtocol?.supportsMultiPrinter !== true) {
     socket.emit('printer_device_registry_error', {
       requestId: typeof requestId === 'string' ? requestId : null,
+      ...(socket.agentProtocol?.connectionId ? { connectionId: socket.agentProtocol.connectionId } : {}),
       code: 'AGENT_PROTOCOL_NOT_NEGOTIATED',
       retryable: false,
       message: 'Multi-printer protocol must be negotiated before requesting a device registry.'
@@ -284,6 +298,7 @@ async function handlePrinterDeviceRegistryRequest({ socket, prisma, logger, requ
   if (typeof requestId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(requestId)) {
     socket.emit('printer_device_registry_error', {
       requestId: null,
+      ...(socket.agentProtocol?.connectionId ? { connectionId: socket.agentProtocol.connectionId } : {}),
       code: 'INVALID_REGISTRY_REQUEST_ID',
       retryable: false,
       message: 'A valid registry request ID is required.'
@@ -299,6 +314,7 @@ async function handlePrinterDeviceRegistryRequest({ socket, prisma, logger, requ
       machineId: socket.machineId,
       issuedAt: new Date().toISOString(),
       requestId,
+      ...(socket.agentProtocol?.connectionId ? { connectionId: socket.agentProtocol.connectionId } : {}),
       devices
     });
     return { accepted: true, requestId, deviceCount: devices.length };
@@ -306,6 +322,7 @@ async function handlePrinterDeviceRegistryRequest({ socket, prisma, logger, requ
     logger?.error?.(`Failed to refresh PrinterDevice registry for Machine ${socket.machineId}:`, error);
     socket.emit('printer_device_registry_error', {
       requestId,
+      ...(socket.agentProtocol?.connectionId ? { connectionId: socket.agentProtocol.connectionId } : {}),
       code: error.code || 'REGISTRY_UNAVAILABLE',
       retryable: true,
       message: 'Printer registry could not be refreshed. Device-bound dispatch must remain blocked.'
@@ -403,11 +420,24 @@ async function handlePrinterDeviceTelemetry({ socket, io, prisma, logger, status
     if (!isPlainObject(status) || typeof status.isError !== 'boolean') {
       throw new PrinterAgentProtocolError('INVALID_DEVICE_TELEMETRY', 'Device telemetry status must contain a boolean isError field.');
     }
+    if (status.isWarning !== undefined && typeof status.isWarning !== 'boolean') {
+      throw new PrinterAgentProtocolError('INVALID_DEVICE_TELEMETRY', 'Optional isWarning must be a boolean when provided.');
+    }
+    if (status.isWarning === true && status.isError !== false) {
+      throw new PrinterAgentProtocolError('INVALID_DEVICE_TELEMETRY', 'A warning cannot also be reported as a blocking printer error.');
+    }
 
     const printerDeviceId = boundedText(status.printerDeviceId, 128, 'printerDeviceId', true);
     const printerName = boundedText(status.printerName, MAX_QUEUE_NAME_LENGTH, 'printerName');
 
     const errorMessage = boundedText(status.errorMessage, 128, 'errorMessage') || '';
+    const isWarning = status.isWarning === true;
+    const warningMessage = isWarning
+      ? (boundedText(status.warningMessage, 128, 'warningMessage') || '')
+      : '';
+    if (isWarning && !warningMessage) {
+      throw new PrinterAgentProtocolError('INVALID_DEVICE_TELEMETRY', 'Warning telemetry must include a non-empty warningMessage.');
+    }
     const message = errorMessage.toLowerCase();
     let healthStatus = 'UNKNOWN';
 
@@ -430,7 +460,19 @@ async function handlePrinterDeviceTelemetry({ socket, io, prisma, logger, status
     const sourceTelemetry = isPlainObject(status.telemetry) ? status.telemetry : {};
     const telemetry = {
       connectionType,
-      portName: boundedText(sourceTelemetry.portName, MAX_QUEUE_NAME_LENGTH, 'telemetry.portName')
+      portName: boundedText(sourceTelemetry.portName, MAX_QUEUE_NAME_LENGTH, 'telemetry.portName'),
+      ...(sourceTelemetry.memoryUsage !== undefined
+        ? { memoryUsage: boundedText(sourceTelemetry.memoryUsage, 32, 'telemetry.memoryUsage') }
+        : {}),
+      ...(sourceTelemetry.uptime !== undefined
+        ? { uptime: boundedText(sourceTelemetry.uptime, 32, 'telemetry.uptime') }
+        : {}),
+      ...(sourceTelemetry.platform !== undefined
+        ? { platform: boundedText(sourceTelemetry.platform, 24, 'telemetry.platform') }
+        : {}),
+      ...(sourceTelemetry.arch !== undefined
+        ? { arch: boundedText(sourceTelemetry.arch, 24, 'telemetry.arch') }
+        : {})
     };
 
     // Backward-compatible fallback for unit test suites mocking prisma without $transaction
@@ -461,6 +503,8 @@ async function handlePrinterDeviceTelemetry({ socket, io, prisma, logger, status
         printerName,
         connectionType,
         isError: status.isError,
+        isWarning,
+        warningMessage,
         errorMessage,
         telemetry,
         healthStatus,
@@ -632,6 +676,8 @@ async function handlePrinterDeviceTelemetry({ socket, io, prisma, logger, status
       printerName: result.printerName,
       connectionType: result.connectionType,
       isError: status.isError,
+      isWarning,
+      warningMessage,
       errorMessage: result.errorMessage,
       telemetry: result.telemetry,
       healthStatus: result.healthStatus,
@@ -641,8 +687,37 @@ async function handlePrinterDeviceTelemetry({ socket, io, prisma, logger, status
     if (companyId) {
       io.to(`company_${companyId}`).emit('printer_device_status_update', updatePayload);
       io.to('superadmins').emit('printer_device_status_update', updatePayload);
+
+      // Backward-compatible machine-level telemetry for Admin's existing
+      // Live Kiosk Telemetry panel. Keep this payload free of printer health
+      // fields so a single child device cannot overwrite parent fleet status.
+      const kioskTelemetryPayload = {
+        machineId: socket.machineId,
+        printerDeviceId: result.printerDeviceId,
+        printerName,
+        telemetry,
+        lastTelemetryAt: updatePayload.lastTelemetryAt
+      };
+      io.to(`company_${companyId}`).emit('printer_kiosk_telemetry', kioskTelemetryPayload);
+      io.to('superadmins').emit('printer_kiosk_telemetry', kioskTelemetryPayload);
+      // Preserve the legacy event for older staging Admin clients.
+      io.to(`company_${companyId}`).emit('printer_status_update', kioskTelemetryPayload);
+      io.to('superadmins').emit('printer_status_update', kioskTelemetryPayload);
     } else {
       io.to('admins').emit('printer_device_status_update', updatePayload);
+      io.to('superadmins').emit('printer_device_status_update', updatePayload);
+      const kioskTelemetryPayload = {
+        machineId: socket.machineId,
+        printerDeviceId: result.printerDeviceId,
+        printerName,
+        telemetry,
+        lastTelemetryAt: updatePayload.lastTelemetryAt
+      };
+      io.to('admins').emit('printer_kiosk_telemetry', kioskTelemetryPayload);
+      io.to('superadmins').emit('printer_kiosk_telemetry', kioskTelemetryPayload);
+      // Preserve the legacy event for older staging Admin clients.
+      io.to('admins').emit('printer_status_update', kioskTelemetryPayload);
+      io.to('superadmins').emit('printer_status_update', kioskTelemetryPayload);
     }
 
     return result;

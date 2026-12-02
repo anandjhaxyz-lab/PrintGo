@@ -1,7 +1,6 @@
 const os = require('os');
 const fs = require('fs');
-const { interpretDetectedErrorState, evaluateContextualPrinterHealth } = require('./printerStatusMapping');
-const { parseTcpEndpoint, checkTcpConnectivity } = require('./networkConnectivity');
+const { evaluatePrinterReadiness } = require('./printerStatusMapping');
 
 function encodePowerShellValue(value) {
   return Buffer.from(String(value), 'utf16le').toString('base64');
@@ -9,7 +8,29 @@ function encodePowerShellValue(value) {
 
 function buildPrinterStatusCommand(printerName) {
   const encodedName = encodePowerShellValue(printerName);
-  return `$printerName = [System.Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('${encodedName}')); Get-CimInstance -ClassName Win32_Printer | Where-Object { $_.Name -eq $printerName } | Select-Object PrinterStatus, ExtendedPrinterStatus, DetectedErrorState, WorkOffline, PortName`;
+  return `$ErrorActionPreference = 'Stop'; $printerName = [System.Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('${encodedName}')); $printer = Get-CimInstance -ClassName Win32_Printer -ErrorAction Stop | Where-Object { $_.Name -eq $printerName } | Select-Object -First 1 PrinterStatus, ExtendedPrinterStatus, DetectedErrorState, ExtendedDetectedErrorState, WorkOffline, PortName; if ($null -ne $printer) { $printer | ConvertTo-Json -Compress }`;
+}
+
+function sanitizeDiagnosticText(value, maxLength = 400) {
+  if (value === undefined || value === null) return undefined;
+  return String(value)
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\b(password|passwd|token|secret|api[_-]?key|authorization)\s*[:=]\s*[^\s,;]+/gi, '$1=[REDACTED]')
+    .replace(/\b[A-Z]:\\[^\s"']+/gi, '[PATH]')
+    .trim()
+    .slice(0, maxLength);
+}
+
+function buildProcessErrorDiagnostics(error, stderr) {
+  return {
+    code: error && error.code,
+    errno: error && error.errno,
+    syscall: sanitizeDiagnosticText(error && error.syscall, 80),
+    killed: error && error.killed,
+    signal: error && error.signal,
+    message: sanitizeDiagnosticText(error && error.message, 240),
+    stderr: sanitizeDiagnosticText(stderr, 400)
+  };
 }
 
 function buildPrintJobQueryCommand(printerName) {
@@ -69,26 +90,40 @@ class SpoolerMonitor {
     this.isWin = this.platform === 'win32';
     this.journal = journal;
     this.isCheckingStatus = false;
-    this.tcpChecker = typeof options.tcpChecker === 'function' ? options.tcpChecker : checkTcpConnectivity;
+    this.disposed = false;
+    this.statusCheckGeneration = 0;
     this.portName = 'Unknown';
     this.connectionType = 'Unknown';
   }
 
+  dispose() {
+    this.disposed = true;
+    this.statusCheckGeneration += 1;
+    this.isCheckingStatus = false;
+  }
+
   checkPrinterStatus(socket) {
+    if (this.disposed) return;
     if (!this.printerName || this.printerName === 'SimulationMode') return;
     if (this.isCheckingStatus) return; // Prevent overlapping executions
     this.isCheckingStatus = true;
+    const generation = ++this.statusCheckGeneration;
+    const isCurrent = () => !this.disposed && this.statusCheckGeneration === generation;
     
     if (this.isWin) {
       this.execFile('powershell.exe', [
         '-NoProfile',
         '-NonInteractive',
+        '-ExecutionPolicy',
+        'Bypass',
         '-Command',
         buildPrinterStatusCommand(this.printerName)
-      ], { timeout: 8000 }, (error, stdout) => {
+      ], { timeout: 30000, maxBuffer: 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
+        if (!isCurrent()) return;
         this.isCheckingStatus = false;
         if (error) {
-          console.error(`Error querying printer status: ${error.message}`);
+          const diagnostics = buildProcessErrorDiagnostics(error, stderr);
+          console.error(`Error querying printer status: ${JSON.stringify(diagnostics)}`);
           this.emitStatus(socket, true, `Query Error: ${error.message}`, 'Unknown');
           return;
         }
@@ -99,74 +134,68 @@ class SpoolerMonitor {
           return;
         }
 
-        let isError = false;
-        let errorMessage = '';
+        let statusRecord = null;
+        try {
+          const parsed = JSON.parse(rawOutput);
+          statusRecord = Array.isArray(parsed) ? parsed[0] : parsed;
+          if (!statusRecord || typeof statusRecord !== 'object') statusRecord = null;
+        } catch (_) {
+          // Backward-compatible parser for plain-text output
+        }
 
-        // Extract WorkOffline
-        const isWorkOffline = /WorkOffline\s*:\s*True/i.test(stdout) ||
-          (stdout.includes('Offline') && !/WorkOffline\s*:\s*False/i.test(stdout));
+        const readField = (name) => {
+          if (statusRecord) {
+            const key = Object.keys(statusRecord).find((k) => k.toLowerCase() === name.toLowerCase());
+            if (key) return statusRecord[key];
+          }
+          const match = stdout.match(new RegExp('(?:' + name + ')\\s*[:=]\\s*([^\\r\\n,;]+)', 'i'));
+          return match ? match[1].trim() : undefined;
+        };
 
-        // Extract DetectedErrorState (e.g. "DetectedErrorState : 4" or "ErrorState: 4")
-        const errorStateMatch = stdout.match(/(?:DetectedErrorState|ErrorState)\s*:\s*(\d+)/i);
-        const detectedErrorState = errorStateMatch ? parseInt(errorStateMatch[1], 10) : null;
+        const rawWorkOffline = readField('WorkOffline');
+        let workOffline = null;
+        if (rawWorkOffline !== undefined && rawWorkOffline !== null) {
+          if (rawWorkOffline === true || String(rawWorkOffline).toLowerCase() === 'true') {
+            workOffline = true;
+          } else if (rawWorkOffline === false || String(rawWorkOffline).toLowerCase() === 'false') {
+            workOffline = false;
+          }
+        } else if (/WorkOffline\s*:\s*True/i.test(stdout)) {
+          workOffline = true;
+        } else if (/WorkOffline\s*:\s*False/i.test(stdout)) {
+          workOffline = false;
+        }
 
-        // Extract PrinterStatus (e.g. "PrinterStatus : 3")
-        const printerStatusMatch = stdout.match(/PrinterStatus\s*:\s*(\d+)/i);
-        const printerStatus = printerStatusMatch ? parseInt(printerStatusMatch[1], 10) : null;
-
-        // Extract PortName and classify connection
-        const portMatch = stdout.match(/PortName\s*:\s*([^\r\n]+)/i);
-        const rawPort = portMatch ? portMatch[1].trim() : '';
+        const rawPort = readField('PortName') || '';
         const connectionType = classifyConnection(rawPort);
         this.portName = rawPort || 'Unknown';
         this.connectionType = connectionType;
 
-        const hasExplicitPaperOut = stdout.includes('Paper Out') || stdout.includes('Out of Paper');
-        const hasExplicitJam = stdout.includes('Jam');
+        const readiness = evaluatePrinterReadiness({
+          workOffline,
+          printerStatus: readField('PrinterStatus'),
+          extendedPrinterStatus: readField('ExtendedPrinterStatus'),
+          detectedErrorState: readField('DetectedErrorState'),
+          extendedDetectedErrorState: readField('ExtendedDetectedErrorState')
+        });
 
-        const evaluateAndEmit = (networkOnline = null, networkError = null) => {
-          const health = evaluateContextualPrinterHealth({
-            detectedErrorState,
-            workOffline: isWorkOffline,
-            printerStatus,
-            connectionType,
-            networkOnline,
-            networkError
-          });
+        let isError = !readiness.canPrint;
+        let errorMessage = readiness.message || (isError ? (readiness.reason || 'Printer Status Not Verified') : '');
 
-          let isError = !health.canPrint;
-          let errorMessage = health.message;
-
-          if (hasExplicitPaperOut) {
-            isError = true;
-            errorMessage = 'Out of Paper';
-          } else if (hasExplicitJam) {
-            isError = true;
-            errorMessage = 'Paper Jam';
-          }
-
-          this.emitStatus(socket, isError, errorMessage, connectionType, {
-            diagnosticReason: health.reason,
-            paperStatus: health.paperStatus,
-            tonerStatus: health.tonerStatus
-          });
-        };
-
-        if (connectionType === 'Network' && !isWorkOffline && detectedErrorState === 0) {
-          const endpoint = parseTcpEndpoint(this.portName);
-          if (endpoint) {
-            this.tcpChecker({ host: endpoint.host, port: endpoint.port })
-              .then((probe) => evaluateAndEmit(probe?.isOnline === true, probe?.error || null))
-              .catch((err) => evaluateAndEmit(false, err?.code || err?.message || 'PROBE_FAILED'));
-            return;
-          }
+        if (!isError && (stdout.includes('Paper Out') || stdout.includes('Out of Paper'))) {
+          isError = true;
+          errorMessage = 'Out of Paper';
+        } else if (!isError && stdout.includes('Jam')) {
+          isError = true;
+          errorMessage = 'Paper Jam';
         }
 
-        evaluateAndEmit();
+        this.emitStatus(socket, isError, errorMessage, connectionType);
       });
     } else {
       // Linux CUPS
       this.execFile('lpstat', ['-v', this.printerName], { timeout: 8000 }, (vError, vStdout) => {
+        if (!isCurrent()) return;
         let rawPort = '';
         if (!vError && vStdout) {
           const match = vStdout.match(/device for [^:]+:\s*([^\r\n]+)/i);
@@ -177,6 +206,7 @@ class SpoolerMonitor {
         this.connectionType = connectionType;
 
         this.execFile('lpstat', ['-p', this.printerName], { timeout: 8000 }, (error, stdout) => {
+          if (!isCurrent()) return;
           this.isCheckingStatus = false;
           if (error) {
             this.emitStatus(socket, true, `Query Error: ${error.message}`, connectionType);
@@ -210,7 +240,8 @@ class SpoolerMonitor {
     }
   }
 
-  emitStatus(socket, isError, errorMessage, connectionType = this.connectionType || 'Unknown', extraTelemetry = {}) {
+  emitStatus(socket, isError, errorMessage, connectionType = this.connectionType || 'Unknown') {
+    if (this.disposed) return;
     const totalMem = os.totalmem();
     const freeMem = os.freemem();
     const memoryUsage = ((totalMem - freeMem) / totalMem * 100).toFixed(2);
@@ -228,10 +259,7 @@ class SpoolerMonitor {
         platform: os.platform(),
         arch: os.arch(),
         connectionType,
-        portName: this.portName !== 'Unknown' ? this.portName : undefined,
-        ...(extraTelemetry.diagnosticReason ? { diagnosticReason: extraTelemetry.diagnosticReason } : {}),
-        ...(extraTelemetry.paperStatus ? { paperStatus: extraTelemetry.paperStatus } : {}),
-        ...(extraTelemetry.tonerStatus ? { tonerStatus: extraTelemetry.tonerStatus } : {})
+        portName: this.portName !== 'Unknown' ? this.portName : undefined
       },
       timestamp: new Date().toISOString()
     });

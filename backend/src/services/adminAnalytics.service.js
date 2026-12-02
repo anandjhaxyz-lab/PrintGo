@@ -140,16 +140,58 @@ const getOverviewStats = async (user, query = {}) => {
       printerStatuses: {
         take: 1,
         orderBy: { timestamp: 'desc' }
+      },
+      printerDevices: {
+        where: { status: 'ACTIVE' },
+        select: {
+          id: true,
+          displayName: true,
+          windowsPrinterName: true,
+          status: true,
+          healthStatus: true,
+          lastTelemetryAt: true,
+          updatedAt: true
+        }
       }
     }
   });
 
   const machineIds = machines.map(m => m.id);
-  const activePrinters = machines.filter(m => {
-    const availability = computePrinterAvailability(m, m.printerStatuses?.[0] || null);
-    return availability.isReady === true;
-  }).length;
-  const offlinePrinters = machines.length - activePrinters;
+  const fleetReferenceTime = new Date();
+  const getActiveChildDevices = (machine) => (machine.printerDevices || [])
+    .filter(device => device && device.status === 'ACTIVE');
+
+  // The overview card is a physical-printer fleet KPI. Multi-printer machines
+  // contribute one count per ACTIVE child device; legacy machines without
+  // active child devices retain the single-printer fallback.
+  const totalPrinters = machines.reduce((total, machine) => {
+    const childDevices = getActiveChildDevices(machine);
+    return total + (childDevices.length > 0 ? childDevices.length : 1);
+  }, 0);
+
+  const activePrinters = machines.reduce((active, machine) => {
+    const childDevices = getActiveChildDevices(machine);
+    if (childDevices.length > 0) {
+      return active + childDevices.filter(device => {
+        const availability = computePrinterAvailability(
+          machine,
+          machine.printerStatuses?.[0] || null,
+          fleetReferenceTime,
+          [device]
+        );
+        return availability.isReady === true;
+      }).length;
+    }
+
+    const legacyAvailability = computePrinterAvailability(
+      machine,
+      machine.printerStatuses?.[0] || null,
+      fleetReferenceTime
+    );
+    return active + (legacyAvailability.isReady === true ? 1 : 0);
+  }, 0);
+
+  const offlinePrinters = totalPrinters - activePrinters;
 
   // Jobs filter
   const jobWhere = {
@@ -286,6 +328,7 @@ const getOverviewStats = async (user, query = {}) => {
     },
     hardware: {
       totalMachines: machines.length,
+      totalPrinters,
       activePrinters,
       offlinePrinters
     }

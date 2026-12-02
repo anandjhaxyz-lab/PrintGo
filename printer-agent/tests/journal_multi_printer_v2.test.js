@@ -184,4 +184,19 @@ describe('JobJournal multi-printer schema v2 compatibility', () => {
     expect(corruptedJournal.getReplayDisposition('any_job')).toBe('AMBIGUOUS');
   });
 
+
+  test('refuses to overwrite corrupted journal evidence during state mutation', () => {
+    const corruptedRaw = '{invalid-json';
+    fs.writeFileSync(journalPath, corruptedRaw);
+
+    const journal = new JobJournal(journalPath, { markerPath, keysDir, checkKeys: false });
+
+    expect(journal.isCorrupted).toBe(true);
+    expect(() => journal.recordReceived('new_job', {
+      originalName: 'new-document.pdf'
+    })).toThrow(/corrupt|fail.closed/i);
+
+    expect(fs.readFileSync(journalPath, 'utf8')).toBe(corruptedRaw);
+    expect(journal.getReplayDisposition('new_job')).toBe('AMBIGUOUS');
+  });
 });

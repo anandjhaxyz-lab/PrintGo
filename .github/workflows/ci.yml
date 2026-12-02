@@ -16,6 +16,9 @@ on:
       - docs/hyderabad-windows-physical-certification
       - fix/multi-printer-release-review-blockers
       - fix/ci-trigger-pr19-safety-followup
+      - fix/staging-agent-handshake-compat
+      - fix/staging-legacy-qr-revoke-guard
+      - release/production-promotion-20261202
   pull_request:
     branches:
       - main
@@ -29,6 +32,8 @@ on:
       - feat/multi-printer-device-qr-session-binding
       - docs/hyderabad-windows-physical-certification
       - fix/multi-printer-release-review-blockers
+      - fix/staging-agent-handshake-compat
+      - fix/p1-production-blockers
 
 jobs:
   # =========================================================================
@@ -210,11 +215,24 @@ jobs:
           RENDER_GIT_BRANCH: "feature/printgo-production-readiness"
           DEMO_PAYMENT_ACCESS_CODE: "phase4_test_access_code_2026"
 
+      - name: Run Production Machine Provisioning, Session Binding & Secret-Redaction Tests
+        run: npx jest tests/auth_session_machine_binding.test.js tests/machine_create_default_printer_device.test.js tests/machine_secret_redaction_and_activation.test.js --runInBand --forceExit
+        env:
+          NODE_ENV: test
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/printgo_disposable_target?schema=public
+          JWT_SECRET: test_jwt_secret_ci_2026
+
+      - name: Run Staging Read-Only Guard Regression Tests
+        run: npx jest tests/readOnlyGuard_staging_ambiguity_resolution.test.js tests/readOnlyGuard_staging_canon_disable.test.js tests/readOnlyGuard_staging_legacy_qr_revoke.test.js tests/readOnlyGuard_staging_printer_qr.test.js --runInBand --forceExit
+        env:
+          NODE_ENV: test
+          JWT_SECRET: test_jwt_secret_ci_2026
+
   # =========================================================================
-  # 2. FRONTEND: Vitest Unit Tests & Vite Production Build (38 Tests + 1 Build)
+  # 2. FRONTEND: Vitest Unit Tests & Vite Production Build (60 Tests + 1 Build)
   # =========================================================================
   frontend-test:
-    name: Frontend Tests & Production Build (38 Tests + Build)
+    name: Frontend Tests & Production Build (60 Tests + Build)
     runs-on: ubuntu-latest
 
     defaults:
@@ -235,13 +253,13 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Run Frontend Vitest Suites (38 Tests)
+      - name: Run Frontend Vitest Suites (60 Tests)
         run: npm test
 
       - name: Validate Frontend Production Build
         run: npm run build
         env:
-          VITE_API_URL: "https://printgo-backend-staging.onrender.com"
+          VITE_API_URL: "https://printgo-backend-production.onrender.com"
           VITE_APP_MODE: "kiosk"
 
   # =========================================================================

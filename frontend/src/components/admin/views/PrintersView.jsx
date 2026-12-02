@@ -21,7 +21,9 @@ import {
   Clock,
   Megaphone,
   Banknote,
-  CreditCard
+  CreditCard,
+  Plus,
+  Copy
 } from 'lucide-react';
 import { TelemetryDashboard } from '../TelemetryDashboard';
 import {
@@ -42,6 +44,17 @@ import {
 
 const API_URL = import.meta.env.VITE_API_URL || '';
 
+/**
+ * Normalizes backend error responses to prioritize descriptive server messages:
+ * 1. response.data.message
+ * 2. response.data.error
+ * 3. Axios error message (fallback)
+ * 4. Default fallback string
+ */
+const extractErrorMessage = (err, fallback = 'An unexpected error occurred') => {
+  return err.response?.data?.message || err.response?.data?.error || err.message || fallback;
+};
+
 export const PrintersView = ({
   machines = [],
   telemetryHistory = [],
@@ -56,6 +69,18 @@ export const PrintersView = ({
   const [globalError, setGlobalError] = useState('');
   const [globalSuccess, setGlobalSuccess] = useState('');
   const [machinesWithActiveDeviceQr, setMachinesWithActiveDeviceQr] = useState(() => new Set());
+  const [fleetRefreshKey, setFleetRefreshKey] = useState(0);
+  const [isProvisionOpen, setIsProvisionOpen] = useState(false);
+  const [isProvisionSubmitting, setIsProvisionSubmitting] = useState(false);
+  const [provisionError, setProvisionError] = useState('');
+  const [provisionForm, setProvisionForm] = useState({
+    name: '',
+    location: '',
+    printerModel: '',
+    connectionType: 'USB'
+  });
+  const [provisionedMachine, setProvisionedMachine] = useState(null);
+  const [isProvisionKeyCopied, setIsProvisionKeyCopied] = useState(false);
 
   const handleFleetDevicesLoaded = useCallback((devices) => {
     setMachinesWithActiveDeviceQr(getMachineIdsWithActiveDeviceQr(devices));
@@ -103,11 +128,11 @@ export const PrintersView = ({
       }
     } catch (err) {
       console.error('Failed to resume ads:', err);
-      const serverError = err.response?.data?.error || err.response?.data?.message || err.message;
-      if (err.response?.status === 403 && serverError.includes('Read-Only')) {
+      const serverError = extractErrorMessage(err, 'Failed to resume advertisements.');
+      if (err.response?.status === 403 && String(serverError).includes('Read-Only')) {
         setGlobalError('Action blocked: Cloud Admin Dashboard is operating in Read-Only Monitoring Mode (ADMIN_READ_ONLY=true). Remote mutations are disabled.');
       } else {
-        setGlobalError(serverError || 'Failed to resume advertisements.');
+        setGlobalError(serverError);
       }
       setTimeout(() => setGlobalError(''), 6000);
     }
@@ -180,7 +205,7 @@ export const PrintersView = ({
         setPreviewState({ isOpen: true, qr: newQr, machine: generateState.machine });
       }
     } catch (err) {
-      const errMsg = err.response?.data?.error || err.message || 'Failed to generate printer QR';
+      const errMsg = extractErrorMessage(err, 'Failed to generate printer QR');
       setGenerateState(prev => ({ ...prev, isSubmitting: false, errorMsg: errMsg }));
     }
   };
@@ -204,7 +229,7 @@ export const PrintersView = ({
         setPreviewState({ isOpen: true, qr: rotatedQr, machine: rotateState.machine });
       }
     } catch (err) {
-      const errMsg = err.response?.data?.error || err.message || 'Failed to rotate printer QR';
+      const errMsg = extractErrorMessage(err, 'Failed to rotate printer QR');
       setRotateState(prev => ({ ...prev, isSubmitting: false, errorMsg: errMsg }));
     }
   };
@@ -224,8 +249,63 @@ export const PrintersView = ({
         await loadPrinterQrs();
       }
     } catch (err) {
-      const errMsg = err.response?.data?.error || err.message || 'Failed to revoke printer QR';
+      const errMsg = extractErrorMessage(err, 'Failed to revoke printer QR');
       setRevokeState(prev => ({ ...prev, isSubmitting: false, errorMsg: errMsg }));
+    }
+  };
+
+  const handleProvisionMachine = async (event) => {
+    event.preventDefault();
+    if (currentUser?.role !== 'SUPERADMIN' || isProvisionSubmitting) return;
+
+    const name = provisionForm.name.trim();
+    const location = provisionForm.location.trim();
+    if (!name || !location) {
+      setProvisionError('Machine name and location are required.');
+      return;
+    }
+
+    setIsProvisionSubmitting(true);
+    setProvisionError('');
+    try {
+      const response = await axios.post(API_URL + '/api/machines', {
+        name,
+        location,
+        printerModel: provisionForm.printerModel.trim() || undefined,
+        connectionType: provisionForm.connectionType || undefined,
+        paymentMode: 'CASH_AT_COUNTER'
+      });
+
+      const created = response.data?.machine;
+      if (!created?.id || !created?.machineKey) {
+        throw new Error('The Machine was created but the one-time Agent key was not returned. Do not retry blindly; refresh the Machine list and inspect it.');
+      }
+
+      setIsProvisionOpen(false);
+      setProvisionForm({ name: '', location: '', printerModel: '', connectionType: 'USB' });
+      setProvisionedMachine({
+        id: created.id,
+        name: created.name || name,
+        machineKey: created.machineKey
+      });
+      setIsProvisionKeyCopied(false);
+      setFleetRefreshKey(value => value + 1);
+      if (typeof onRefresh === 'function') await onRefresh();
+    } catch (err) {
+      setProvisionError(extractErrorMessage(err, 'Machine provisioning failed.'));
+    } finally {
+      setIsProvisionSubmitting(false);
+    }
+  };
+
+  const handleCopyProvisionKey = async () => {
+    if (!provisionedMachine?.machineKey) return;
+    try {
+      await navigator.clipboard.writeText(provisionedMachine.machineKey);
+      setIsProvisionKeyCopied(true);
+    } catch {
+      setIsProvisionKeyCopied(false);
+      setProvisionError('Clipboard permission was unavailable. Select and copy the key manually, then hide it securely.');
     }
   };
 
@@ -243,7 +323,7 @@ export const PrintersView = ({
         });
       }
     } catch (err) {
-      setGlobalError(err.response?.data?.error || 'Failed to load QR history ledger');
+      setGlobalError(extractErrorMessage(err, 'Failed to load QR history ledger'));
       setLedgerState(prev => ({ ...prev, isLoading: false }));
     }
   };
@@ -264,7 +344,7 @@ export const PrintersView = ({
         throw new Error(res.data?.error || 'Failed to update payment mode');
       }
     } catch (err) {
-      setGlobalError(err.response?.data?.error || err.message || 'Failed to switch payment mode');
+      setGlobalError(extractErrorMessage(err, 'Failed to switch payment mode'));
     }
   };
 
@@ -273,6 +353,7 @@ export const PrintersView = ({
       <PrinterFleetApprovalPanel
         currentUser={currentUser}
         printerDeviceStatuses={printerDeviceStatuses}
+        refreshKey={fleetRefreshKey}
         onDevicesLoaded={handleFleetDevicesLoaded}
       />
       {/* Global Alerts */}
@@ -342,27 +423,51 @@ export const PrintersView = ({
             Manage registered printing hardware and their permanent physical customer QR identifiers
           </p>
         </div>
-        <button
-          onClick={async () => {
-            loadPrinterQrs();
-            if (typeof onRefresh === 'function') {
-              onRefresh();
-            }
-          }}
-          disabled={isLoadingQrs}
-          className="btn"
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '6px',
-            fontSize: '0.75rem',
-            fontWeight: 600,
-            padding: '6px 12px'
-          }}
-        >
-          <RefreshCw size={13} className={isLoadingQrs ? 'animate-spin' : ''} />
-          Refresh Fleet Status
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+          {currentUser?.role === 'SUPERADMIN' && (
+            <button
+              type="button"
+              onClick={() => { setProvisionError(''); setIsProvisionOpen(true); }}
+              className="btn"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+                fontSize: '0.75rem',
+                fontWeight: 600,
+                padding: '6px 12px',
+                background: '#0f766e',
+                color: '#ffffff',
+                border: '1px solid #0f766e'
+              }}
+            >
+              <Plus size={14} /> Provision Machine
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={async () => {
+              loadPrinterQrs();
+              setFleetRefreshKey(value => value + 1);
+              if (typeof onRefresh === 'function') {
+                await onRefresh();
+              }
+            }}
+            disabled={isLoadingQrs}
+            className="btn"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '6px',
+              fontSize: '0.75rem',
+              fontWeight: 600,
+              padding: '6px 12px'
+            }}
+          >
+            <RefreshCw size={13} className={isLoadingQrs ? 'animate-spin' : ''} />
+            Refresh Fleet Status
+          </button>
+        </div>
       </div>
 
       {/* Live Fleet Overview Cards */}
@@ -945,7 +1050,7 @@ export const PrintersView = ({
                 {/* Footer Metadata */}
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '0.6875rem', color: '#94a3b8', borderTop: '1px solid #f1f5f9', paddingTop: '0.5rem' }}>
                   <span>Shop: {machine.company?.name || 'Main Shop'}</span>
-                  <span>Agent Key: ••••••••{machine.machineKey?.slice(-4)}</span>
+                  <span>Machine ID: {String(machine.id).slice(0, 8)}…</span>
                 </div>
               </div>
             );
@@ -957,6 +1062,62 @@ export const PrintersView = ({
 
       {/* Telemetry Realtime Graph */}
       <TelemetryDashboard history={telemetryHistory} />
+
+      {/* MACHINE PROVISIONING */}
+      {isProvisionOpen && currentUser?.role === 'SUPERADMIN' && (
+        <div role="dialog" aria-modal="true" aria-label="Provision a printer machine" style={{ position: 'fixed', inset: 0, zIndex: 10001, background: 'rgba(15,23,42,0.68)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
+          <form onSubmit={handleProvisionMachine} style={{ width: '100%', maxWidth: '500px', background: '#ffffff', borderRadius: '14px', padding: '1.25rem', boxShadow: '0 20px 50px rgba(0,0,0,0.24)' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.5rem' }}>
+              <h3 style={{ margin: 0, color: '#0f172a', fontSize: '1rem' }}>Provision a Production Machine</h3>
+              <button type="button" onClick={() => setIsProvisionOpen(false)} aria-label="Close machine provisioning" style={{ border: 0, background: 'transparent', cursor: 'pointer', fontSize: '1.1rem' }}>✕</button>
+            </div>
+            <p style={{ margin: '0 0 1rem', color: '#64748b', fontSize: '0.75rem', lineHeight: 1.5 }}>
+              A new Machine and one default logical PrinterDevice are created together. The Machine stays INACTIVE and the device stays DISCOVERY_REQUIRED until the Production Agent connects and the exact Windows queue is approved.
+            </p>
+            {provisionError && <div role="alert" style={{ background: '#fef2f2', border: '1px solid #fecaca', color: '#991b1b', borderRadius: '8px', padding: '0.6rem', fontSize: '0.75rem', marginBottom: '0.75rem' }}>{provisionError}</div>}
+            <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>Machine name *</label>
+            <input required maxLength={100} value={provisionForm.name} onChange={e => setProvisionForm(value => ({ ...value, name: e.target.value }))} placeholder="Main Shop - Hyderabad" style={{ width: '100%', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '9px 10px', marginBottom: '0.75rem', fontSize: '0.8rem' }} />
+            <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>Location *</label>
+            <input required maxLength={160} value={provisionForm.location} onChange={e => setProvisionForm(value => ({ ...value, location: e.target.value }))} placeholder="Shop address / counter" style={{ width: '100%', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '9px 10px', marginBottom: '0.75rem', fontSize: '0.8rem' }} />
+            <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>Printer model (optional)</label>
+            <input maxLength={120} value={provisionForm.printerModel} onChange={e => setProvisionForm(value => ({ ...value, printerModel: e.target.value }))} placeholder="Epson L6460" style={{ width: '100%', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '9px 10px', marginBottom: '0.75rem', fontSize: '0.8rem' }} />
+            <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>Connection type</label>
+            <select value={provisionForm.connectionType} onChange={e => setProvisionForm(value => ({ ...value, connectionType: e.target.value }))} style={{ width: '100%', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '9px 10px', marginBottom: '0.9rem', fontSize: '0.8rem', background: '#fff' }}>
+              <option value="USB">USB</option>
+              <option value="NETWORK">Network</option>
+              <option value="USB+NETWORK">USB + Network</option>
+              <option value="OTHER">Other / To be confirmed</option>
+            </select>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
+              <button type="button" onClick={() => setIsProvisionOpen(false)} disabled={isProvisionSubmitting} style={{ border: '1px solid #cbd5e1', background: '#fff', color: '#334155', borderRadius: '8px', padding: '8px 12px', fontSize: '0.75rem', cursor: 'pointer' }}>Cancel</button>
+              <button type="submit" disabled={isProvisionSubmitting} style={{ border: 0, background: '#0f766e', color: '#fff', borderRadius: '8px', padding: '8px 14px', fontSize: '0.75rem', fontWeight: 700, cursor: isProvisionSubmitting ? 'wait' : 'pointer' }}>{isProvisionSubmitting ? 'Creating…' : 'Create inactive Machine'}</button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {provisionedMachine && (
+        <div role="dialog" aria-modal="true" aria-label="One-time Machine Agent key" style={{ position: 'fixed', inset: 0, zIndex: 10002, background: 'rgba(15,23,42,0.72)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
+          <div style={{ width: '100%', maxWidth: '540px', background: '#ffffff', borderRadius: '14px', padding: '1.25rem', boxShadow: '0 20px 50px rgba(0,0,0,0.24)' }}>
+            <h3 style={{ margin: '0 0 0.5rem', color: '#0f172a', fontSize: '1rem' }}>Machine created — copy its Agent key now</h3>
+            <p style={{ color: '#64748b', fontSize: '0.75rem', lineHeight: 1.5 }}>
+              <strong>{provisionedMachine.name}</strong> was created as INACTIVE. Its key is shown only in this response and is not returned by future Machine list requests. Store it in the authorized Hyderabad Production Agent configuration; do not send it in chat, email, or screenshots.
+            </p>
+            <div style={{ margin: '0.8rem 0', padding: '0.7rem', border: '1px solid #f59e0b', borderRadius: '9px', background: '#fffbeb', color: '#92400e', fontSize: '0.72rem' }}>
+              This key is the Production printer-agent authentication credential. Do not reuse the Staging key and do not disable DISCOVERY_ONLY until Production enrollment and physical certification are complete.
+            </div>
+            <label style={{ display: 'block', color: '#334155', fontSize: '0.72rem', fontWeight: 700, marginBottom: '5px' }}>Machine ID</label>
+            <code style={{ display: 'block', color: '#334155', fontSize: '0.7rem', overflowWrap: 'anywhere', marginBottom: '0.8rem' }}>{provisionedMachine.id}</code>
+            <label style={{ display: 'block', color: '#334155', fontSize: '0.72rem', fontWeight: 700, marginBottom: '5px' }}>One-time Agent key</label>
+            <textarea readOnly rows={3} value={provisionedMachine.machineKey} aria-label="One-time Agent key" style={{ width: '100%', resize: 'none', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '9px', color: '#0f172a', fontSize: '0.75rem', fontFamily: 'monospace', overflowWrap: 'anywhere' }} />
+            {isProvisionKeyCopied && <p role="status" style={{ color: '#047857', fontSize: '0.72rem', margin: '0.4rem 0' }}>Key copied. Store it securely before closing this window.</p>}
+            <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.5rem', marginTop: '0.85rem' }}>
+              <button type="button" onClick={handleCopyProvisionKey} style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', border: '1px solid #0f766e', background: '#0f766e', color: '#fff', borderRadius: '8px', padding: '8px 12px', fontSize: '0.75rem', fontWeight: 700, cursor: 'pointer' }}><Copy size={13} /> Copy Agent key</button>
+              <button type="button" onClick={() => { setProvisionedMachine(null); setIsProvisionKeyCopied(false); setProvisionError(''); }} style={{ border: '1px solid #cbd5e1', background: '#fff', color: '#334155', borderRadius: '8px', padding: '8px 12px', fontSize: '0.75rem', fontWeight: 600, cursor: 'pointer' }}>I saved it — hide key</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* MODALS */}
       {previewState.isOpen && (

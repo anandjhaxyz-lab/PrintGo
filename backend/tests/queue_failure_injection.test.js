@@ -169,9 +169,12 @@ async function runTests() {
   const queueService = require('../src/services/queueService');
   const setupSockets = require('../src/socket');
 
-  const tempJournalPath = path.join(__dirname, 'temp_qfi_jobs.journal.json');
-  if (fs.existsSync(tempJournalPath)) fs.unlinkSync(tempJournalPath);
-  const agentJournal = new JobJournal(tempJournalPath, { isProvisioning: true });
+  const tempJournalDir = path.join(__dirname, 'temp_qfi_sandbox');
+  if (fs.existsSync(tempJournalDir)) throw new Error('Refusing to overwrite existing temp_qfi_sandbox; inspect it first.');
+  fs.mkdirSync(tempJournalDir, { recursive: true });
+  const tempJournalPath = path.join(tempJournalDir, 'temp_qfi_jobs.journal.json');
+  const tempMarkerPath = path.join(tempJournalDir, '.installation_marker');
+  const agentJournal = new JobJournal(tempJournalPath, { markerPath: tempMarkerPath, isProvisioning: true });
 
   let passed = 0;
   let failed = 0;
@@ -922,7 +925,9 @@ async function runTests() {
     assert.strictEqual(jobL.status, 'PRINTING', 'Job preserved in PRINTING for operator verification');
 
     // L6. Atomic write & fsync durability verification:
-    const atomicPath = path.join(testDir, 'atomic.journal.json');
+    const atomicDir = path.join(testDir, 'atomic_write_sandbox');
+    fs.mkdirSync(atomicDir, { recursive: true });
+    const atomicPath = path.join(atomicDir, 'atomic.journal.json');
     const jAtomic = new JobJournal(atomicPath, { isProvisioning: true });
     jAtomic.recordReceived('job_durability_1', { doc: 'safe.pdf' });
     jAtomic.recordDispatchIntent('job_durability_1', { printer: 'Epson' });
@@ -933,7 +938,7 @@ async function runTests() {
     assert.strictEqual(atomicContent.version, 2);
     assert.strictEqual(atomicContent.jobs.job_durability_1.state, 'DISPATCH_INTENT');
     // Verify no stray temp files remain in directory
-    const tempFiles = fs.readdirSync(testDir).filter(f => f.includes('.tmp.'));
+    const tempFiles = fs.readdirSync(atomicDir).filter(f => f.includes('.tmp.'));
     assert.strictEqual(tempFiles.length, 0, 'Atomic rename cleaned up temporary sync files');
 
     // Cleanup test directory
@@ -1010,12 +1015,16 @@ async function runTests() {
     assert.strictEqual(jobB2Db.status, 'PRINTING', 'B2: Job remains in PRINTING for manual verification');
 
     // B3: Existing installation with DISPATCH_INTENT record: delete journal -> fail closed
-    const jB3_init = new JobJournal(bJournalPath, { markerPath: bMarkerPath, checkKeys: false, isProvisioning: true });
+    const b3Dir = path.join(bDir, 'b3_dispatch_intent_sandbox');
+    fs.mkdirSync(b3Dir, { recursive: true });
+    const b3JournalPath = path.join(b3Dir, 'jobs.journal.json');
+    const b3MarkerPath = path.join(b3Dir, '.installation_marker');
+    const jB3_init = new JobJournal(b3JournalPath, { markerPath: b3MarkerPath, checkKeys: false, isProvisioning: true });
     jB3_init.recordReceived('qfi_b3', { doc: 'doc_b3.pdf' });
     jB3_init.recordDispatchIntent('qfi_b3', { printer: 'Epson' });
-    fs.unlinkSync(bJournalPath); // Delete journal
+    fs.unlinkSync(b3JournalPath); // Delete journal
 
-    const jB3_restart = new JobJournal(bJournalPath, { markerPath: bMarkerPath, checkKeys: false });
+    const jB3_restart = new JobJournal(b3JournalPath, { markerPath: b3MarkerPath, checkKeys: false });
     assert.strictEqual(jB3_restart.isCorrupted, true, 'B3: Missing journal with DISPATCH_INTENT history flags isCorrupted = true');
     await createPaidJob('qfi_b3', machineA.id, 'PRINTING');
     const reqB3 = `rec_${socketA.machineId}_${Date.now()}_${crypto.randomUUID()}`;
@@ -1035,12 +1044,16 @@ async function runTests() {
     assert.strictEqual(jobB3Db.status, 'PRINTING', 'B3: Job remains in PRINTING');
 
     // B4: Existing installation with SPOOLER_ACCEPTED record: delete journal -> fail closed
-    const jB4_init = new JobJournal(bJournalPath, { markerPath: bMarkerPath, checkKeys: false, isProvisioning: true });
+    const b4Dir = path.join(bDir, 'b4_spooler_accepted_sandbox');
+    fs.mkdirSync(b4Dir, { recursive: true });
+    const b4JournalPath = path.join(b4Dir, 'jobs.journal.json');
+    const b4MarkerPath = path.join(b4Dir, '.installation_marker');
+    const jB4_init = new JobJournal(b4JournalPath, { markerPath: b4MarkerPath, checkKeys: false, isProvisioning: true });
     jB4_init.recordReceived('qfi_b4', { doc: 'doc_b4.pdf' });
     jB4_init.recordSpoolerAccepted('qfi_b4', { printer: 'Epson' });
-    fs.unlinkSync(bJournalPath); // Delete journal
+    fs.unlinkSync(b4JournalPath); // Delete journal
 
-    const jB4_restart = new JobJournal(bJournalPath, { markerPath: bMarkerPath, checkKeys: false });
+    const jB4_restart = new JobJournal(b4JournalPath, { markerPath: b4MarkerPath, checkKeys: false });
     assert.strictEqual(jB4_restart.isCorrupted, true, 'B4: Missing journal after SPOOLER_ACCEPTED flags isCorrupted = true');
     await createPaidJob('qfi_b4', machineA.id, 'PRINTING');
     const reqB4 = `rec_${socketA.machineId}_${Date.now()}_${crypto.randomUUID()}`;
@@ -1058,12 +1071,16 @@ async function runTests() {
     assert.strictEqual(mockIo.getEvents(e => e.event === 'physical_print_job').length, 0, 'B4: ZERO dispatches for missing journal after SPOOLER_ACCEPTED');
 
     // B5: Existing installation with COMPLETED_LOCALLY record: delete journal -> no reprint initiated
-    const jB5_init = new JobJournal(bJournalPath, { markerPath: bMarkerPath, checkKeys: false, isProvisioning: true });
+    const b5Dir = path.join(bDir, 'b5_completed_locally_sandbox');
+    fs.mkdirSync(b5Dir, { recursive: true });
+    const b5JournalPath = path.join(b5Dir, 'jobs.journal.json');
+    const b5MarkerPath = path.join(b5Dir, '.installation_marker');
+    const jB5_init = new JobJournal(b5JournalPath, { markerPath: b5MarkerPath, checkKeys: false, isProvisioning: true });
     jB5_init.recordReceived('qfi_b5', { doc: 'doc_b5.pdf' });
     jB5_init.recordCompleted('qfi_b5', { printer: 'Epson' });
-    fs.unlinkSync(bJournalPath); // Delete journal
+    fs.unlinkSync(b5JournalPath); // Delete journal
 
-    const jB5_restart = new JobJournal(bJournalPath, { markerPath: bMarkerPath, checkKeys: false });
+    const jB5_restart = new JobJournal(b5JournalPath, { markerPath: b5MarkerPath, checkKeys: false });
     assert.strictEqual(jB5_restart.isCorrupted, true, 'B5: Missing journal after COMPLETED_LOCALLY flags isCorrupted = true');
     await createPaidJob('qfi_b5', machineA.id, 'PRINTING');
     const reqB5 = `rec_${socketA.machineId}_${Date.now()}_${crypto.randomUUID()}`;
@@ -1081,8 +1098,12 @@ async function runTests() {
     assert.strictEqual(mockIo.getEvents(e => e.event === 'physical_print_job').length, 0, 'B5: No duplicate reprint initiated when journal was deleted');
 
     // B6: Corrupted / truncated journal file -> fail closed
-    fs.writeFileSync(bJournalPath, '{"version": 1, "jobs": { "qfi_b6": {"jobId": "qfi_b6", "state": "DISPA', 'utf8');
-    const jB6 = new JobJournal(bJournalPath, { markerPath: bMarkerPath, checkKeys: false });
+    const b6Dir = path.join(bDir, 'b6_corrupt_journal_sandbox');
+    fs.mkdirSync(b6Dir, { recursive: true });
+    const b6JournalPath = path.join(b6Dir, 'jobs.journal.json');
+    const b6MarkerPath = path.join(b6Dir, '.installation_marker');
+    fs.writeFileSync(b6JournalPath, '{"version": 1, "jobs": { "qfi_b6": {"jobId": "qfi_b6", "state": "DISPA', 'utf8');
+    const jB6 = new JobJournal(b6JournalPath, { markerPath: b6MarkerPath, checkKeys: false });
     assert.strictEqual(jB6.isCorrupted, true, 'B6: Corrupted/truncated file correctly flags isCorrupted = true');
     assert.ok(jB6.corruptionReason.includes('Journal read/parse failed'));
 
@@ -1116,8 +1137,12 @@ async function runTests() {
         }
       }
     };
-    fs.writeFileSync(bJournalPath, JSON.stringify(validJournalWithOneBadEntry, null, 2), 'utf8');
-    const jB7 = new JobJournal(bJournalPath, { markerPath: bMarkerPath, checkKeys: false });
+    const b7Dir = path.join(bDir, 'b7_malformed_entry_sandbox');
+    fs.mkdirSync(b7Dir, { recursive: true });
+    const b7JournalPath = path.join(b7Dir, 'jobs.journal.json');
+    const b7MarkerPath = path.join(b7Dir, '.installation_marker');
+    fs.writeFileSync(b7JournalPath, JSON.stringify(validJournalWithOneBadEntry, null, 2), 'utf8');
+    const jB7 = new JobJournal(b7JournalPath, { markerPath: b7MarkerPath, checkKeys: false });
     assert.strictEqual(jB7.isCorrupted, false, 'B7: Root journal parses correctly');
 
     const entryGood = jB7.getJob('qfi_b7_good');
@@ -1387,7 +1412,7 @@ async function runTests() {
     report('Test O: Provisioning Authorization, Scoping & Fail-Closed Audit Matrix', false, err.message);
   }
 
-  if (fs.existsSync(tempJournalPath)) fs.unlinkSync(tempJournalPath);
+  fs.rmSync(tempJournalDir, { recursive: true, force: true });
 
   console.log('\n======================================================================');
   console.log(`TEST RESULTS: ${passed} PASSED | ${failed} FAILED`);

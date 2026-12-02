@@ -75,6 +75,20 @@ const createRefund = async (params) => {
     throw new AppError(`Cannot refund payment: Current status is '${payment.status}'. Only SUCCESS payments are refundable.`, 400);
   }
 
+  // Cash-at-counter payments are physical cash receipts, not Cashfree orders.
+  // Never send their synthetic cash_order_* reference to the gateway refund API.
+  const isCashAtCounterPayment =
+    String(payment.paymentMethod || '').toLowerCase() === 'cash' ||
+    String(payment.gatewayOrderId || '').toLowerCase().startsWith('cash_order_') ||
+    payment.printJobs?.some(job => job?.paymentMode === 'CASH_AT_COUNTER');
+
+  if (isCashAtCounterPayment) {
+    throw new AppError(
+      'Cash-at-counter payments cannot be refunded through Cashfree. Confirm the physical cash return through an authorized manual settlement process.',
+      409
+    );
+  }
+
   // Demo / Simulated payments must NEVER trigger real financial refunds
   const isDemo = payment.paymentMethod === 'demo' ||
                  payment.paymentGroup === 'simulated' ||

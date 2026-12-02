@@ -1,6 +1,6 @@
-const { interpretDetectedErrorState, evaluateContextualPrinterHealth } = require('./printerStatusMapping');
-const { parseTcpEndpoint, checkTcpConnectivity } = require('./networkConnectivity');
+const { evaluatePrinterReadiness } = require('./printerStatusMapping');
 const ACTIVE_DEVICE_STATUS = 'ACTIVE';
+const STATUS_QUERY_STAGGER_MS = 9000;
 const VALID_DEVICE_STATUSES = new Set([
   'DISCOVERY_REQUIRED',
   'PENDING_APPROVAL',
@@ -84,16 +84,28 @@ class PrinterFleetManager {
     }
 
     this.journal = options.journal || null;
-    this.tcpChecker = typeof options.tcpChecker === 'function'
-      ? options.tcpChecker
-      : checkTcpConnectivity;
     this.devices = new Map();
     this.monitors = new Map();
     this.discoveredPrinters = [];
     this.lastRefreshAt = null;
+    this.statusCheckTimers = new Set();
+  }
+
+  cancelPendingStatusChecks() {
+    for (const timer of this.statusCheckTimers) clearTimeout(timer);
+    this.statusCheckTimers.clear();
+
+    for (const monitor of this.monitors.values()) {
+      if (monitor && typeof monitor.dispose === 'function') {
+        monitor.dispose();
+      }
+    }
   }
 
   async refresh() {
+    // Cancel delayed checks from the previous fleet snapshot before invalidating it.
+    this.cancelPendingStatusChecks();
+
     // A failed discovery/registry refresh must not leave stale print mappings active.
     this.devices.clear();
     this.monitors.clear();
@@ -168,49 +180,20 @@ class PrinterFleetManager {
         reason = 'WINDOWS_QUEUE_NOT_BOUND';
       } else if (!discoveredPrinter) {
         reason = 'WINDOWS_QUEUE_NOT_PRESENT';
-      } else if (discoveredPrinter.workOffline === true) {
-        canPrint = false;
-        reason = 'PRINTER_OFFLINE';
       } else {
-        let networkOnline = null;
-        let networkError = null;
-
-        if (discoveredPrinter.connectionType === 'Network' && discoveredPrinter.detectedErrorState === 0) {
-          const endpoint = parseTcpEndpoint(discoveredPrinter.portName);
-          if (endpoint) {
-            try {
-              const probe = await this.tcpChecker({ host: endpoint.host, port: endpoint.port });
-              networkOnline = probe?.isOnline === true;
-              networkError = probe?.error || null;
-            } catch (err) {
-              networkOnline = false;
-              networkError = err?.code || err?.message || 'PROBE_FAILED';
-            }
-          }
-        }
-
-        const health = evaluateContextualPrinterHealth({
-          detectedErrorState: discoveredPrinter.detectedErrorState,
-          workOffline: discoveredPrinter.workOffline,
-          printerStatus: discoveredPrinter.printerStatus,
-          connectionType: discoveredPrinter.connectionType,
-          networkOnline,
-          networkError
-        });
-
-        if (!health.canPrint) {
+        const readiness = evaluatePrinterReadiness(discoveredPrinter);
+        if (!readiness.canPrint) {
           canPrint = false;
-          reason = health.reason === 'PRINTER_OFFLINE'
+          reason = readiness.reason === 'PRINTER_OFFLINE'
             ? 'PRINTER_OFFLINE'
-            : (health.reason === 'NETWORK_TIMEOUT' || health.reason === 'NETWORK_UNREACHABLE'
-                ? health.reason
-                : 'PRINTER_ERROR_STATE');
-        } else if (health.isUnknown) {
-          reason = health.reason || 'PRINTER_STATE_UNKNOWN';
+            : (readiness.reason === 'PRINTER_BUSY' ? 'PRINTER_BUSY' : 'PRINTER_ERROR_STATE');
         }
       }
 
-      if (canPrint) {
+      // Monitoring is diagnostic, not dispatch authorization. Keep a monitor
+      // for every approved, exactly matched queue even when its current state
+      // is Unknown/offline/error; resolveForPrint still requires canPrint=true.
+      if (approvalValid && discoveredPrinter) {
         const monitor = this.monitorFactory({
           printerDevice: device,
           discoveredPrinter,
@@ -218,8 +201,10 @@ class PrinterFleetManager {
           journal: this.journal
         });
         if (!monitor || typeof monitor.checkPrinterStatus !== 'function') {
-          canPrint = false;
-          reason = 'DEVICE_MONITOR_UNAVAILABLE';
+          if (canPrint) {
+            canPrint = false;
+            reason = 'DEVICE_MONITOR_UNAVAILABLE';
+          }
         } else {
           nextMonitors.set(device.id, monitor);
         }
@@ -280,16 +265,31 @@ class PrinterFleetManager {
   }
 
   checkPrinterStatuses(socket) {
-    let checksStarted = 0;
+    let checksScheduled = 0;
+    let index = 0;
     for (const monitor of this.monitors.values()) {
       if (monitor && typeof monitor.checkPrinterStatus === 'function') {
-        monitor.checkPrinterStatus(socket);
-        checksStarted += 1;
+        const delay = index * STATUS_QUERY_STAGGER_MS;
+        if (delay === 0) {
+          monitor.checkPrinterStatus(socket);
+        } else {
+          const timer = setTimeout(() => {
+            this.statusCheckTimers.delete(timer);
+            if (this.monitors.size && Array.from(this.monitors.values()).includes(monitor)) {
+              monitor.checkPrinterStatus(socket);
+            }
+          }, delay);
+          this.statusCheckTimers.add(timer);
+        }
+        checksScheduled += 1;
+        index += 1;
       }
     }
-    return checksStarted;
+    return checksScheduled;
   }
 }
+
+PrinterFleetManager.STATUS_QUERY_STAGGER_MS = STATUS_QUERY_STAGGER_MS;
 
 module.exports = {
   PrinterFleetError,

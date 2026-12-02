@@ -8,6 +8,14 @@ const {
   computePrinterAvailability
 } = require('../../services/printerAvailability.service');
 
+const withoutMachineKey = (machine) => {
+  if (!machine || typeof machine !== 'object') return machine;
+  const safe = { ...machine };
+  delete safe.machineKey;
+  return safe;
+};
+
+
 /**
  * Computes whether a machine is ONLINE.
  * Rule:
@@ -45,13 +53,20 @@ const getMachines = async (user) => {
 
   const machines = await prisma.machine.findMany({
     where,
-    include: { company: true, printerStatuses: { take: 1, orderBy: { timestamp: 'desc' } } }
+    include: {
+      company: true,
+      printerStatuses: { take: 1, orderBy: { timestamp: 'desc' } },
+      printerDevices: {
+        where: { status: 'ACTIVE' },
+        orderBy: { sortOrder: 'asc' }
+      }
+    }
   });
 
   return machines.map(m => {
     const availability = computePrinterAvailability(m, m.printerStatuses?.[0]);
     return {
-      ...m,
+      ...withoutMachineKey(m),
       printerModel: m.printerModel?.trim() || 'Unknown',
       connectionType: m.connectionType?.trim() || 'Unknown',
       paymentMode: m.paymentMode || DEFAULT_PAYMENT_MODE,
@@ -66,7 +81,14 @@ const getMachines = async (user) => {
 const getMachineById = async (id, user) => {
   const machine = await prisma.machine.findUnique({
     where: { id },
-    include: { company: true, printerStatuses: { take: 1, orderBy: { timestamp: 'desc' } } }
+    include: {
+      company: true,
+      printerStatuses: { take: 1, orderBy: { timestamp: 'desc' } },
+      printerDevices: {
+        where: { status: 'ACTIVE' },
+        orderBy: { sortOrder: 'asc' }
+      }
+    }
   });
   if (!machine) throw new AppError('Machine not found', 404);
   
@@ -76,7 +98,7 @@ const getMachineById = async (id, user) => {
   
   const availability = computePrinterAvailability(machine, machine.printerStatuses?.[0]);
   return {
-    ...machine,
+    ...withoutMachineKey(machine),
     printerModel: machine.printerModel?.trim() || 'Unknown',
     connectionType: machine.connectionType?.trim() || 'Unknown',
     paymentMode: machine.paymentMode || DEFAULT_PAYMENT_MODE,
@@ -88,19 +110,40 @@ const getMachineById = async (id, user) => {
 };
 
 const createMachine = async (data) => {
-  const { name, location, companyId, paymentMode } = data;
+  const { name, location, companyId, paymentMode, printerModel, connectionType } = data;
   const machineKey = crypto.randomBytes(32).toString('hex');
-  
-  const machine = await prisma.machine.create({
-    data: {
-      name,
-      location,
-      machineKey,
-      companyId,
-      status: 'INACTIVE',
-      paymentMode: paymentMode || DEFAULT_PAYMENT_MODE
-    },
-    include: { company: true }
+
+  // Provision the logical printer child in the same transaction as its parent.
+  // Windows queue identity is deliberately left unset until discovery and approval.
+  const machine = await prisma.$transaction(async (tx) => {
+    const createdMachine = await tx.machine.create({
+      data: {
+        name,
+        location,
+        machineKey,
+        companyId,
+        status: 'INACTIVE',
+        printerModel: printerModel || null,
+        connectionType: connectionType || null,
+        paymentMode: paymentMode || DEFAULT_PAYMENT_MODE
+      },
+      include: { company: true }
+    });
+
+    const defaultDevice = await tx.printerDevice.create({
+      data: {
+        machineId: createdMachine.id,
+        displayName: String(name) + ' - Default Printer',
+        printerModel: printerModel || null,
+        connectionType: connectionType || null,
+        status: 'DISCOVERY_REQUIRED',
+        healthStatus: 'UNKNOWN',
+        isDefault: true,
+        sortOrder: 0
+      }
+    });
+
+    return { ...createdMachine, printerDevices: [defaultDevice] };
   });
 
   return {
@@ -110,8 +153,45 @@ const createMachine = async (data) => {
 };
 
 const updateMachineStatus = async (id, status, io, user) => {
-  // Check permission first
-  await getMachineById(id, user);
+  // Check permission first.
+  const existingMachine = await getMachineById(id, user);
+
+  // Activation is a production gate, not an administrative shortcut. The
+  // Agent must already be connected with a recent heartbeat while this
+  // Machine is INACTIVE, and at least one physical Windows queue must have
+  // been explicitly discovered and approved. This prevents activating an
+  // empty/unbound Machine or relying on an old Staging Agent identity.
+  if (status === 'ACTIVE') {
+    const lastOnlineMs = existingMachine.lastOnline
+      ? new Date(existingMachine.lastOnline).getTime()
+      : NaN;
+    const nowMs = Date.now();
+    const heartbeatFresh = Number.isFinite(lastOnlineMs)
+      && lastOnlineMs <= nowMs
+      && (nowMs - lastOnlineMs) <= ONLINE_HEARTBEAT_WINDOW_MS;
+
+    if (!heartbeatFresh) {
+      throw new AppError(
+        'Cannot activate this Machine: the Production Printer Agent must be connected and send a heartbeat within the last 90 seconds.',
+        409
+      );
+    }
+
+    const hasApprovedPhysicalDevice = Array.isArray(existingMachine.printerDevices)
+      && existingMachine.printerDevices.some(device =>
+        device.status === 'ACTIVE'
+        && Boolean(device.approvedAt)
+        && typeof device.windowsPrinterName === 'string'
+        && device.windowsPrinterName.trim().length > 0
+      );
+
+    if (!hasApprovedPhysicalDevice) {
+      throw new AppError(
+        'Cannot activate this Machine: discover and approve at least one exact Windows printer queue first.',
+        409
+      );
+    }
+  }
 
   const machine = await prisma.machine.update({
     where: { id },
@@ -124,7 +204,7 @@ const updateMachineStatus = async (id, status, io, user) => {
   }
   
   return {
-    ...machine,
+    ...withoutMachineKey(machine),
     isOnline: computeIsOnline(machine)
   };
 };
@@ -135,6 +215,10 @@ const getMachinesByCompany = async (companyId) => {
     include: {
       company: true,
       printerStatuses: { take: 1, orderBy: { timestamp: 'desc' } },
+      printerDevices: {
+        where: { status: 'ACTIVE' },
+        orderBy: { sortOrder: 'asc' }
+      },
       printJobs: { take: 50, orderBy: { createdAt: 'desc' } }
     }
   });
@@ -142,7 +226,7 @@ const getMachinesByCompany = async (companyId) => {
   return machines.map(m => {
     const availability = computePrinterAvailability(m, m.printerStatuses?.[0]);
     return {
-      ...m,
+      ...withoutMachineKey(m),
       printerModel: m.printerModel?.trim() || 'Unknown',
       connectionType: m.connectionType?.trim() || 'Unknown',
       paymentMode: m.paymentMode || DEFAULT_PAYMENT_MODE,
@@ -225,7 +309,7 @@ const updateMachinePaymentMode = async (id, paymentMode, user, io) => {
   }
 
   return {
-    ...updatedMachine,
+    ...withoutMachineKey(updatedMachine),
     paymentMode: updatedMachine.paymentMode
   };
 };

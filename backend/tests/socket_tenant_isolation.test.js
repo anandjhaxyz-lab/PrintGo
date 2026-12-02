@@ -1,4 +1,6 @@
 const setupSockets = require('../src/socket');
+const jwt = require('jsonwebtoken');
+const prisma = require('../src/utils/prisma');
 const {
   handlePrinterInventoryReport,
   handlePrinterDeviceTelemetry
@@ -43,6 +45,95 @@ describe('Socket.IO Tenant Isolation & Global Admin Room Boundary', () => {
 
     expect(next).toHaveBeenCalledWith(expect.any(Error));
     expect(next.mock.calls[0][0].message).toContain('Authentication error');
+  });
+
+  test('hydrates an id-only admin JWT from the database before assigning Superadmin rooms', async () => {
+    const previousJwtSecret = process.env.JWT_SECRET;
+    const testSecret = previousJwtSecret || 'socket-room-test-secret';
+    process.env.JWT_SECRET = testSecret;
+    const userLookup = jest.spyOn(prisma.user, 'findUnique').mockResolvedValue({
+      id: 'user-superadmin',
+      role: 'SUPERADMIN',
+      companyId: null
+    });
+    const superadminSocket = {
+      id: 'socket-auth-hydrated-superadmin',
+      handshake: {
+        auth: { token: jwt.sign({ id: 'user-superadmin' }, testSecret) }
+      },
+      join: jest.fn(),
+      on: jest.fn(),
+      emit: jest.fn()
+    };
+    const next = jest.fn();
+
+    try {
+      await authMiddleware(superadminSocket, next);
+
+      expect(next).toHaveBeenCalledWith();
+      expect(userLookup).toHaveBeenCalledWith({
+        where: { id: 'user-superadmin' },
+        select: { id: true, role: true, companyId: true }
+      });
+      expect(superadminSocket.userType).toBe('admin');
+      expect(superadminSocket.userRole).toBe('SUPERADMIN');
+      expect(superadminSocket.companyId).toBeNull();
+
+      connectionHandler(superadminSocket);
+
+      expect(superadminSocket.join).toHaveBeenCalledWith('admins');
+      expect(superadminSocket.join).toHaveBeenCalledWith('superadmins');
+      expect(superadminSocket.join).not.toHaveBeenCalledWith(expect.stringContaining('company_'));
+    } finally {
+      userLookup.mockRestore();
+      if (previousJwtSecret === undefined) {
+        delete process.env.JWT_SECRET;
+      } else {
+        process.env.JWT_SECRET = previousJwtSecret;
+      }
+    }
+  });
+
+  test('hydrates a company Admin JWT without granting global Superadmin rooms', async () => {
+    const previousJwtSecret = process.env.JWT_SECRET;
+    const testSecret = previousJwtSecret || 'socket-room-test-secret';
+    process.env.JWT_SECRET = testSecret;
+    const userLookup = jest.spyOn(prisma.user, 'findUnique').mockResolvedValue({
+      id: 'user-franchisee',
+      role: 'FRANCHISEE',
+      companyId: 'company-alpha'
+    });
+    const franchiseeSocket = {
+      id: 'socket-auth-hydrated-franchisee',
+      handshake: {
+        auth: { token: jwt.sign({ id: 'user-franchisee' }, testSecret) }
+      },
+      join: jest.fn(),
+      on: jest.fn(),
+      emit: jest.fn()
+    };
+    const next = jest.fn();
+
+    try {
+      await authMiddleware(franchiseeSocket, next);
+
+      expect(next).toHaveBeenCalledWith();
+      expect(franchiseeSocket.userRole).toBe('FRANCHISEE');
+      expect(franchiseeSocket.companyId).toBe('company-alpha');
+
+      connectionHandler(franchiseeSocket);
+
+      expect(franchiseeSocket.join).toHaveBeenCalledWith('company_company-alpha');
+      expect(franchiseeSocket.join).not.toHaveBeenCalledWith('admins');
+      expect(franchiseeSocket.join).not.toHaveBeenCalledWith('superadmins');
+    } finally {
+      userLookup.mockRestore();
+      if (previousJwtSecret === undefined) {
+        delete process.env.JWT_SECRET;
+      } else {
+        process.env.JWT_SECRET = previousJwtSecret;
+      }
+    }
   });
 
   test('non-superadmin admin joins strictly company room and NOT global admins or superadmins', () => {

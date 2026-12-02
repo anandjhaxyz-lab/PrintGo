@@ -340,6 +340,80 @@ describe('PrintGo Advertisement System — Phase 3 Frontend Tests', () => {
         expect(onRefreshMock).toHaveBeenCalled();
       });
     });
+
+    it('3.4 Provisions an inactive Machine and exposes its Agent key only in the one-time dialog', async () => {
+      axios.get.mockResolvedValue({
+        data: {
+          success: true,
+          data: {
+            discoveries: [],
+            devices: [],
+            deviceQrEnabled: false,
+            qrs: []
+          }
+        }
+      });
+      axios.post.mockResolvedValue({
+        data: {
+          success: true,
+          machine: {
+            id: 'machine-prod-1',
+            name: 'Hyderabad Main Shop',
+            status: 'INACTIVE',
+            machineKey: 'one-time-production-agent-key'
+          }
+        }
+      });
+      const onRefresh = vi.fn();
+
+      render(
+        <PrintersView
+          machines={[]}
+          currentUser={{ id: 'superadmin-1', role: 'SUPERADMIN' }}
+          onRefresh={onRefresh}
+        />
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: /Provision Machine/i }));
+      fireEvent.change(screen.getByPlaceholderText('Main Shop - Hyderabad'), { target: { value: 'Hyderabad Main Shop' } });
+      fireEvent.change(screen.getByPlaceholderText('Shop address / counter'), { target: { value: 'Hyderabad Counter' } });
+      fireEvent.change(screen.getByPlaceholderText('Epson L6460'), { target: { value: 'Epson L6460' } });
+      fireEvent.change(screen.getByDisplayValue('USB'), { target: { value: 'NETWORK' } });
+      fireEvent.click(screen.getByRole('button', { name: /Create inactive Machine/i }));
+
+      await waitFor(() => {
+        expect(axios.post).toHaveBeenCalledWith(
+          expect.stringContaining('/api/machines'),
+          {
+            name: 'Hyderabad Main Shop',
+            location: 'Hyderabad Counter',
+            printerModel: 'Epson L6460',
+            connectionType: 'NETWORK',
+            paymentMode: 'CASH_AT_COUNTER'
+          }
+        );
+      });
+
+      expect(await screen.findByText(/Machine created — copy its Agent key now/i)).toBeInTheDocument();
+      expect(screen.getByLabelText(/One-time Agent key/i)).toHaveValue('one-time-production-agent-key');
+      expect(screen.getByText(/INACTIVE/i)).toBeInTheDocument();
+      expect(onRefresh).toHaveBeenCalled();
+
+      fireEvent.click(screen.getByRole('button', { name: /I saved it — hide key/i }));
+      await waitFor(() => {
+        expect(screen.queryByLabelText(/One-time Agent key/i)).not.toBeInTheDocument();
+      });
+    });
+
+    it('3.5 Does not expose Machine provisioning to a non-Superadmin user', () => {
+      render(
+        <PrintersView
+          machines={[]}
+          currentUser={{ id: 'franchisee-1', role: 'FRANCHISEE' }}
+        />
+      );
+      expect(screen.queryByRole('button', { name: /Provision Machine/i })).not.toBeInTheDocument();
+    });
   });
 
   // =========================================================================

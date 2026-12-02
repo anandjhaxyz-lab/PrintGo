@@ -86,6 +86,14 @@ describe('PrintGo — Cash Payment Mode & Payment Mode Switcher', () => {
       printerQr: {
         findUnique: jest.fn()
       },
+      printerDevice: {
+        create: jest.fn().mockResolvedValue({
+          id: 'device-default-1',
+          machineId: 'machine-new-1',
+          status: 'DISCOVERY_REQUIRED',
+          isDefault: true
+        })
+      },
       printPricingProfile: {
         findFirst: jest.fn().mockResolvedValue(null)
       },
