@@ -106,6 +106,53 @@ class MockSocket {
 }
 
 const JobJournal = require('../../printer-agent/src/journal');
+const { runProvisioning } = require('../../printer-agent/src/provision');
+const qfiDpapiProvider = require('../../printer-agent/tests/helpers/testDpapiProvider');
+
+const QFI_MACHINE_KEY = 'qfi-test-machine-key-never-used-outside-disposable-tests';
+const QFI_TEST_SID = 'S-1-5-21-1111111111-2222222222-3333333333-4444';
+
+function qfiJournalOptions(journalPath) {
+  const dataDir = path.dirname(journalPath);
+  return {
+    markerPath: path.join(dataDir, '.installation_marker'),
+    secretPath: path.join(dataDir, '.journal_secret'),
+    keysDir: path.join(dataDir, 'keys'),
+    checkKeys: false,
+    checkSecret: true,
+    machineKey: QFI_MACHINE_KEY,
+    currentSid: QFI_TEST_SID,
+    expectedSid: QFI_TEST_SID,
+    dpapiProvider: qfiDpapiProvider
+  };
+}
+
+function provisionQfiJournal(journalPath) {
+  const dataDir = path.dirname(journalPath);
+  fs.mkdirSync(dataDir, { recursive: true });
+  const options = qfiJournalOptions(journalPath);
+  const result = runProvisioning({
+    dataDir,
+    journalPath,
+    markerPath: options.markerPath,
+    secretPath: options.secretPath,
+    keysDir: options.keysDir,
+    checkKeys: false,
+    provisionInstallationKey: false,
+    machineKey: QFI_MACHINE_KEY,
+    currentSid: QFI_TEST_SID,
+    expectedSid: QFI_TEST_SID,
+    dpapiProvider: qfiDpapiProvider
+  });
+  if (!result?.success) {
+    throw new Error('QFI test-only Agent provisioning failed: ' + (result?.error || result?.code || 'unknown error'));
+  }
+  return new JobJournal(journalPath, options);
+}
+
+function reopenQfiJournal(journalPath) {
+  return new JobJournal(journalPath, qfiJournalOptions(journalPath));
+}
 
 async function setupFixtures() {
   await prisma.printHistory.deleteMany({});
@@ -173,8 +220,7 @@ async function runTests() {
   if (fs.existsSync(tempJournalDir)) throw new Error('Refusing to overwrite existing temp_qfi_sandbox; inspect it first.');
   fs.mkdirSync(tempJournalDir, { recursive: true });
   const tempJournalPath = path.join(tempJournalDir, 'temp_qfi_jobs.journal.json');
-  const tempMarkerPath = path.join(tempJournalDir, '.installation_marker');
-  const agentJournal = new JobJournal(tempJournalPath, { markerPath: tempMarkerPath, isProvisioning: true });
+  const agentJournal = provisionQfiJournal(tempJournalPath);
 
   let passed = 0;
   let failed = 0;
@@ -673,7 +719,7 @@ async function runTests() {
 
     // 3. Simulate crash before ptp.print() is executed: process exits.
     // 4. Agent restarts: new Agent instance loads from same disk journal:
-    const restartedJournal = new JobJournal(tempJournalPath);
+    const restartedJournal = reopenQfiJournal(tempJournalPath);
     const restartedEntry = restartedJournal.getJob(shortId);
     assert.strictEqual(restartedEntry.state, 'DISPATCH_INTENT', 'Journal persisted DISPATCH_INTENT across restart');
 
@@ -755,7 +801,7 @@ async function runTests() {
     agentJournal.recordSpoolerAccepted(shortId);
 
     // Simulate crash before spooler polling records COMPLETED_LOCALLY
-    const restartedJournal = new JobJournal(tempJournalPath);
+    const restartedJournal = reopenQfiJournal(tempJournalPath);
     const restartedEntry = restartedJournal.getJob(shortId);
     assert.strictEqual(restartedEntry.state, 'SPOOLER_ACCEPTED');
 
@@ -821,7 +867,7 @@ async function runTests() {
     // Agent downloaded file, recorded RECEIVED, but crashed before DISPATCH_INTENT
     agentJournal.recordReceived(shortId, { originalName: 'test_doc.pdf' });
 
-    const restartedJournal = new JobJournal(tempJournalPath);
+    const restartedJournal = reopenQfiJournal(tempJournalPath);
     const restartedEntry = restartedJournal.getJob(shortId);
     assert.strictEqual(restartedEntry.state, 'RECEIVED');
 
@@ -867,7 +913,8 @@ async function runTests() {
   // -------------------------------------------------------------------------
   try {
     const testDir = path.join(__dirname, 'journal_test_sandbox');
-    if (!fs.existsSync(testDir)) fs.mkdirSync(testDir, { recursive: true });
+    if (fs.existsSync(testDir)) fs.rmSync(testDir, { recursive: true, force: true });
+    fs.mkdirSync(testDir, { recursive: true });
 
     // L1. Missing journal file:
     const missingFilePath = path.join(testDir, 'missing.journal.json');
@@ -877,9 +924,12 @@ async function runTests() {
     assert.strictEqual(jMissing.version, 2);
 
     // L2. Corrupted JSON file:
-    const corruptFilePath = path.join(testDir, 'corrupt.journal.json');
-    fs.writeFileSync(corruptFilePath, '{"jobs": { "job1": { "state": "DISPA... [TRUNCATED]', 'utf8');
-    const jCorrupt = new JobJournal(corruptFilePath);
+    const corruptDir = path.join(testDir, 'corrupt');
+    fs.mkdirSync(corruptDir, { recursive: true });
+    const corruptFilePath = path.join(corruptDir, 'corrupt.journal.json');
+    provisionQfiJournal(corruptFilePath);
+    fs.writeFileSync(corruptFilePath, '{"version": 2, "jobs": { "job1": { "state": "DISPA... [TRUNCATED]', 'utf8');
+    const jCorrupt = reopenQfiJournal(corruptFilePath);
     assert.strictEqual(jCorrupt.isCorrupted, true, 'Corrupted JSON correctly flags isCorrupted = true');
     assert.ok(jCorrupt.corruptionReason.includes('Journal read/parse failed'));
 
@@ -890,9 +940,12 @@ async function runTests() {
     assert.strictEqual(jMissing.isCorruptedEntry({ jobId: 'j1', state: 'PRINTING' }), false, 'Valid entry passes check');
 
     // L4. Schema version mismatch:
-    const futureVerFilePath = path.join(testDir, 'future_ver.journal.json');
+    const futureDir = path.join(testDir, 'future_ver');
+    fs.mkdirSync(futureDir, { recursive: true });
+    const futureVerFilePath = path.join(futureDir, 'future_ver.journal.json');
+    provisionQfiJournal(futureVerFilePath);
     fs.writeFileSync(futureVerFilePath, JSON.stringify({ version: 99, jobs: {} }), 'utf8');
-    const jFuture = new JobJournal(futureVerFilePath);
+    const jFuture = reopenQfiJournal(futureVerFilePath);
     assert.strictEqual(jFuture.isCorrupted, true, 'Future schema version flags isCorrupted = true');
     assert.ok(jFuture.corruptionReason.includes('Unsupported journal schema version: 99'));
 
@@ -1101,9 +1154,9 @@ async function runTests() {
     const b6Dir = path.join(bDir, 'b6_corrupt_journal_sandbox');
     fs.mkdirSync(b6Dir, { recursive: true });
     const b6JournalPath = path.join(b6Dir, 'jobs.journal.json');
-    const b6MarkerPath = path.join(b6Dir, '.installation_marker');
-    fs.writeFileSync(b6JournalPath, '{"version": 1, "jobs": { "qfi_b6": {"jobId": "qfi_b6", "state": "DISPA', 'utf8');
-    const jB6 = new JobJournal(b6JournalPath, { markerPath: b6MarkerPath, checkKeys: false });
+    provisionQfiJournal(b6JournalPath);
+    fs.writeFileSync(b6JournalPath, '{"version": 2, "jobs": { "qfi_b6": {"jobId": "qfi_b6", "state": "DISPA', 'utf8');
+    const jB6 = reopenQfiJournal(b6JournalPath);
     assert.strictEqual(jB6.isCorrupted, true, 'B6: Corrupted/truncated file correctly flags isCorrupted = true');
     assert.ok(jB6.corruptionReason.includes('Journal read/parse failed'));
 
@@ -1140,9 +1193,9 @@ async function runTests() {
     const b7Dir = path.join(bDir, 'b7_malformed_entry_sandbox');
     fs.mkdirSync(b7Dir, { recursive: true });
     const b7JournalPath = path.join(b7Dir, 'jobs.journal.json');
-    const b7MarkerPath = path.join(b7Dir, '.installation_marker');
+    provisionQfiJournal(b7JournalPath);
     fs.writeFileSync(b7JournalPath, JSON.stringify(validJournalWithOneBadEntry, null, 2), 'utf8');
-    const jB7 = new JobJournal(b7JournalPath, { markerPath: b7MarkerPath, checkKeys: false });
+    const jB7 = reopenQfiJournal(b7JournalPath);
     assert.strictEqual(jB7.isCorrupted, false, 'B7: Root journal parses correctly');
 
     const entryGood = jB7.getJob('qfi_b7_good');
