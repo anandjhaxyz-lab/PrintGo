@@ -96,9 +96,13 @@ const getPageCount = async (fileUrl, mimetype, isEncrypted = false, claimedPages
     }
     else if (mimetype === 'application/vnd.openxmlformats-officedocument.presentationml.presentation') {
       const buffer = await getFileBuffer(fileUrl, localPath);
-      const text = await withTimeout(officeParser.parseOfficeAsync(buffer), 5000);
-      const slideBlocks = text.split(/\n\n+/).filter(block => block.trim().length > 0);
-      const slideCount = Math.max(1, slideBlocks.length);
+      // officeparser v8 returns a structured AST; count actual slide nodes
+      // instead of guessing from flattened text (which is not slide-delimited).
+      const parsed = await withTimeout(officeParser.parseOffice(buffer), 5000);
+      const slideNodes = Array.isArray(parsed?.content)
+        ? parsed.content.filter((node) => node && node.type === 'slide')
+        : [];
+      const slideCount = Math.max(1, slideNodes.length);
       logger.info(`PPTX slide estimation: ${slideCount} slides detected`);
       return slideCount;
     }
