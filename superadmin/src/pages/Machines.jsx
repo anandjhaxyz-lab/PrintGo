@@ -72,7 +72,7 @@ export default function Machines() {
                   <td>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontFamily: 'monospace', color: 'var(--accent)' }}>
                       <Key size={14} />
-                      {machine.machineKey.substring(0, 8)}...
+                      Issued securely at provisioning
                     </div>
                   </td>
                   <td>{getStatusBadge(machine.status)}</td>

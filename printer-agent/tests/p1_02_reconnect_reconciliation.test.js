@@ -78,7 +78,9 @@ function createAgentReconciler(journal, socket) {
           });
         }
       } else if (
+        entry.state === 'DISPATCH_INTENT' ||
         entry.state === 'DISPATCHED_TO_SPOOLER' ||
+        entry.state === 'SPOOLER_ACCEPTED' ||
         entry.state === 'SPOOLING' ||
         entry.state === 'AMBIGUOUS_REQUIRES_OPERATOR_REVIEW'
       ) {
@@ -104,7 +106,12 @@ describe('P1-02: Reconnect Reconciliation & False Success Prevention', () => {
 
   beforeEach(() => {
     tmpJournalPath = path.join(os.tmpdir(), `p1_02_test_${Date.now()}_${Math.random().toString(36).substring(7)}.json`);
-    journal = new JobJournal(tmpJournalPath);
+    journal = new JobJournal(tmpJournalPath, {
+      markerPath: tmpJournalPath + '.installation_marker',
+      checkKeys: false,
+      checkSecret: false,
+      isProvisioning: true
+    });
     emittedEvents = [];
     mockSocket = {
       emit: jest.fn((event, payload) => {
@@ -117,6 +124,10 @@ describe('P1-02: Reconnect Reconciliation & False Success Prevention', () => {
   afterEach(() => {
     if (fs.existsSync(tmpJournalPath)) {
       try { fs.unlinkSync(tmpJournalPath); } catch (_) {}
+    }
+    const markerPath = tmpJournalPath + '.installation_marker';
+    if (fs.existsSync(markerPath)) {
+      try { fs.unlinkSync(markerPath); } catch (_) {}
     }
   });
 
@@ -133,7 +144,7 @@ describe('P1-02: Reconnect Reconciliation & False Success Prevention', () => {
     expect(ambiguousEvents).toHaveLength(1);
     expect(ambiguousEvents[0].payload).toMatchObject({
       jobId: 'JOB-DSP',
-      reason: expect.stringContaining('DISPATCHED_TO_SPOOLER'),
+      reason: expect.stringContaining('DISPATCH_INTENT'),
       wasSeenInQueue: false
     });
   });
@@ -474,7 +485,11 @@ describe('P1-02: Reconnect Reconciliation & False Success Prevention', () => {
       expect(prisma.printJob.findMany).toHaveBeenCalledTimes(1);
       expect(prisma.printJob.findMany).toHaveBeenCalledWith({
         where: { machineId: 'machine-abc', status: 'PRINTING' },
-        select: { shortId: true }
+        select: {
+          shortId: true,
+          printerDeviceId: true,
+          printerWindowsQueueName: true
+        }
       });
     } finally {
       prisma.printJob.findMany = origFindMany;
@@ -515,7 +530,14 @@ describe('P1-02: Reconnect Reconciliation & False Success Prevention', () => {
         .filter(([event]) => event === 'reconcile_active_jobs');
 
       expect(reconcileEmits).toHaveLength(1);
-      expect(reconcileEmits[0][1]).toEqual({ jobIds: ['PG-STUCK-1', 'PG-STUCK-2'] });
+      expect(reconcileEmits[0][1]).toEqual(expect.objectContaining({
+        requestId: expect.any(String),
+        jobIds: ['PG-STUCK-1', 'PG-STUCK-2'],
+        jobBindings: {
+          'PG-STUCK-1': null,
+          'PG-STUCK-2': null
+        }
+      }));
     } finally {
       prisma.printJob.findMany = origFindMany;
     }

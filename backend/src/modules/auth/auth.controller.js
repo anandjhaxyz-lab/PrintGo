@@ -6,6 +6,9 @@ const AppError = require('../../utils/AppError');
 const logger = require('../../utils/logger');
 const { getPricingProfile, serializePublicPricingProfile } = require('../../services/pricing.service');
 const { resolveCashfreeEnv } = require('../../config/cashfree.config');
+const { isDemoPaymentPermitted, isDemoAccessCodeRequired } = require('../../utils/demoPaymentGuard');
+const { DEFAULT_PAYMENT_MODE } = require('../../constants/paymentModes');
+const { getMachineAvailability } = require('../../services/printerAvailability.service');
 
 const login = async (req, res, next) => {
   try {
@@ -66,8 +69,8 @@ const createSession = async (req, res, next) => {
       if (!machine) {
         return next(new AppError('Machine not found', 404));
       }
-      if (machine.status === 'SUSPENDED') {
-        return next(new AppError('Machine is suspended', 403));
+      if (machine.status !== 'ACTIVE') {
+        return next(new AppError('Machine is not active. Please contact shop staff.', 403));
       }
       tempMachineKey = machine.machineKey;
     } else {
@@ -78,6 +81,17 @@ const createSession = async (req, res, next) => {
         tempMachineKey = firstMachine.machineKey;
         logger.info(`No machineId provided for session; falling back to first active machine: ${assignedMachineId}`);
       }
+    }
+
+    // Never persist a customer session without a printer owner. This legacy
+    // kiosk-session path may use an explicitly supplied active Machine or the
+    // first active Machine fallback, but must fail closed when neither exists.
+    // Permanent physical QR sessions use createSessionFromPrinterQr instead.
+    if (!assignedMachineId) {
+      return next(new AppError(
+        'No active printer is configured. Scan the permanent printer QR code or contact shop staff.',
+        503
+      ));
     }
 
     // Generate a cryptographically secure session code (12 hex chars = 6 bytes = 281 trillion combinations)
@@ -166,7 +180,26 @@ const joinSession = async (req, res, next) => {
     const pricingProfile = serializePublicPricingProfile(rawProfile);
     const { env: cashfreeEnv } = resolveCashfreeEnv();
 
-    logger.info(`Mobile joined session: ${session.code}`);
+    let printer = null;
+    if (session.machineId) {
+      const availability = await getMachineAvailability(session.machineId, prisma);
+      if (availability) {
+        printer = {
+          name: availability.name,
+          model: availability.printerModel || 'EPSON L6460 Series',
+          location: availability.location || 'Front Desk',
+          isOnline: availability.isReady,
+          hardwareStatus: availability.status,
+          statusMessage: availability.statusMessage,
+          agentOnline: availability.agentOnline,
+          paperStatus: availability.paperStatus,
+          tonerStatus: availability.tonerStatus,
+          jamStatus: availability.jamStatus,
+        };
+      }
+    }
+
+    logger.info(`Mobile joined session: ${session.code} (printer: ${printer ? printer.hardwareStatus : 'none'})`);
 
     res.status(200).json({
       success: true,
@@ -175,6 +208,9 @@ const joinSession = async (req, res, next) => {
       expiresAt: session.expiresAt,
       cashfreeEnv: cashfreeEnv || 'sandbox',
       pricingProfile,
+      enableDemoPayment: isDemoPaymentPermitted(),
+      demoAccessCodeRequired: isDemoPaymentPermitted() && isDemoAccessCodeRequired(),
+      printer,
     });
   } catch (error) {
     next(error);
@@ -231,14 +267,28 @@ const getPublicPricing = async (req, res, next) => {
       }
     }
 
+    let resolvedPaymentMode = DEFAULT_PAYMENT_MODE;
+    if (resolvedMachineId) {
+      const machine = await prisma.machine.findUnique({
+        where: { id: resolvedMachineId },
+        select: { paymentMode: true }
+      });
+      if (machine?.paymentMode) {
+        resolvedPaymentMode = machine.paymentMode;
+      }
+    }
+
     const rawProfile = await getPricingProfile(resolvedMachineId);
     const pricingProfile = serializePublicPricingProfile(rawProfile);
     const { env: cashfreeEnv } = resolveCashfreeEnv();
 
     res.status(200).json({
       success: true,
+      paymentMode: resolvedPaymentMode,
       cashfreeEnv: cashfreeEnv || 'sandbox',
-      pricingProfile
+      pricingProfile,
+      enableDemoPayment: resolvedPaymentMode === 'DEMO_SIMULATION' && isDemoPaymentPermitted(),
+      demoAccessCodeRequired: resolvedPaymentMode === 'DEMO_SIMULATION' && isDemoPaymentPermitted() && isDemoAccessCodeRequired()
     });
   } catch (error) {
     next(error);

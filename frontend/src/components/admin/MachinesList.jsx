@@ -26,7 +26,7 @@ export const MachinesList = ({ machines, onCreateTestMachine, onToggleMachineSta
           <div key={machine.id} className="job-row flex justify-between items-center" style={{ padding: '1rem', background: 'var(--gray-50)', borderRadius: 'var(--radius-md)' }}>
             <div>
               <p className="font-semibold text-md">{machine.name} - {machine.location || 'No Location'}</p>
-              <p className="text-xs text-muted">Key: {machine.machineKey}</p>
+              <p className="text-xs text-muted">Machine ID: {String(machine.id).slice(0, 8)}…</p>
               <p className="text-xs text-muted mt-1">Company: {machine.company?.name || 'N/A'}</p>
             </div>
             <div className="flex items-center gap-4">

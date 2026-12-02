@@ -2,6 +2,10 @@ import React, { useState, useEffect } from 'react';
 import axios from 'axios';
 import { io } from 'socket.io-client';
 import { AdminLogin } from '../components/admin/AdminLogin';
+import {
+  updatePrinterDeviceStatusFromSocketEvent,
+  appendPrinterDeviceTelemetryHistory
+} from '../utils/printerDeviceTelemetry';
 import { AdminSidebar } from '../components/admin/AdminSidebar';
 import { AdminTopbar } from '../components/admin/AdminTopbar';
 
@@ -95,6 +99,7 @@ const AdminDashboard = () => {
   // Telemetry & Hardware Realtime
   const [printerStatus, setPrinterStatus] = useState({ isError: false, message: 'Online' });
   const [telemetryHistory, setTelemetryHistory] = useState([]);
+  const [printerDeviceStatuses, setPrinterDeviceStatuses] = useState({});
 
   // Verify stored token on mount
   useEffect(() => {
@@ -142,6 +147,7 @@ const AdminDashboard = () => {
     delete axios.defaults.headers.common['Authorization'];
     setIsAuthenticated(false);
     setCurrentUser(null);
+    setPrinterDeviceStatuses({});
   };
 
   // Primary data loader
@@ -252,10 +258,36 @@ const AdminDashboard = () => {
       auth: { token }
     });
 
+    let overviewRefreshTimer = null;
+
+    const scheduleOverviewRefresh = () => {
+      if (overviewRefreshTimer) {
+        clearTimeout(overviewRefreshTimer);
+      }
+      overviewRefreshTimer = setTimeout(() => {
+        axios.get(`${API_URL}/api/admin/analytics/overview?period=${period}`)
+          .then(res => {
+            if (res.data?.success && res.data?.data) {
+              setOverviewStats(res.data.data);
+            }
+          })
+          .catch(() => {});
+      }, 400);
+    };
+
     socket.on('job_status_changed', (updatedJob) => {
       setJobs(prev => {
         const exists = prev.find(j => j.id === updatedJob.id);
-        if (exists) return prev.map(j => j.id === updatedJob.id ? { ...j, ...updatedJob } : j);
+        if (exists) return prev.map(j => {
+          if (j.id !== updatedJob.id) return j;
+          const merged = { ...j, ...updatedJob };
+          // Status-only Prisma updates may omit relations. Preserve the previously
+          // loaded payment relation so a recorded Service Value is not shown as Unpaid.
+          if (!Object.prototype.hasOwnProperty.call(updatedJob, 'payment')) {
+            merged.payment = j.payment;
+          }
+          return merged;
+        });
         return [updatedJob, ...prev];
       });
       // Refresh KPIs softly
@@ -267,14 +299,38 @@ const AdminDashboard = () => {
     socket.on('printer_status_update', (status) => {
       setPrinterStatus({ isError: status.isError, message: status.errorMessage || 'Online' });
       if (status.telemetry) {
-        setTelemetryHistory(prev => {
-          const now = new Date();
-          const timeLabel = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-          const memVal = parseFloat(status.telemetry.memoryUsage) || 0;
-          const newPoint = { ...status, time: timeLabel, memVal };
-          const updated = [...prev, newPoint];
-          return updated.slice(Math.max(0, updated.length - 30));
-        });
+        setTelemetryHistory(prev => appendPrinterDeviceTelemetryHistory(prev, status));
+      }
+      if (status?.machineId) {
+        setMachines(prev => prev.map(m => {
+          if (m.id === status.machineId) {
+            return {
+              ...m,
+              printerModel: status.printerModel || status.printerName || m.printerModel || 'Unknown',
+              connectionType: status.connectionType || m.connectionType || 'Unknown',
+              paymentMode: status.paymentMode || m.paymentMode || 'CASH_AT_COUNTER',
+              isOnline: typeof status.isReady === 'boolean' ? status.isReady : !status.isError,
+              hardwareStatus: status.status || m.hardwareStatus,
+              statusMessage: status.statusMessage || m.statusMessage,
+              lastOnline: new Date().toISOString(),
+            };
+          }
+          return m;
+        }));
+        scheduleOverviewRefresh();
+      }
+    });
+
+    socket.on('printer_device_status_update', (status) => {
+      setPrinterDeviceStatuses(prev => updatePrinterDeviceStatusFromSocketEvent(prev, status));
+      if (status?.telemetry) {
+        setTelemetryHistory(prev => appendPrinterDeviceTelemetryHistory(prev, status));
+      }
+    });
+
+    socket.on('printer_kiosk_telemetry', (status) => {
+      if (status?.telemetry) {
+        setTelemetryHistory(prev => appendPrinterDeviceTelemetryHistory(prev, status));
       }
     });
 
@@ -286,7 +342,12 @@ const AdminDashboard = () => {
       setMachines(prev => updateMachineFromSocketEvent(prev, payload));
     });
 
-    return () => socket.disconnect();
+    return () => {
+      if (overviewRefreshTimer) {
+        clearTimeout(overviewRefreshTimer);
+      }
+      socket.disconnect();
+    };
   }, [isAuthenticated, period]);
 
   // Periodic soft refresh of machine status while dashboard is open (keeps 90s heartbeat status fresh)
@@ -411,6 +472,7 @@ const AdminDashboard = () => {
               telemetryHistory={telemetryHistory}
               printerStatus={printerStatus}
               currentUser={currentUser}
+              printerDeviceStatuses={printerDeviceStatuses}
               onRefresh={loadDashboardData}
             />
           )}

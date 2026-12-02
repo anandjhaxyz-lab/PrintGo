@@ -59,6 +59,12 @@ const runReconciliation = async (options = {}) => {
       continue;
     }
 
+    // Cash-at-counter receipts are internal cash-ledger events, never Cashfree orders.
+    // Keep internal transaction validation, but skip all gateway order lookups.
+    const isCashAtCounterPayment =
+      String(payment.paymentMethod || '').toLowerCase() === 'cash' ||
+      String(payment.gatewayOrderId || '').toLowerCase().startsWith('cash_order_') ||
+      payment.printJobs?.some(job => job?.paymentMode === 'CASH_AT_COUNTER');
     // A. Check Missing Transaction Ledger Entry
     if (payment.status === 'SUCCESS' && payment.transactions.length === 0) {
       const record = await recordDiscrepancy({
@@ -72,7 +78,7 @@ const runReconciliation = async (options = {}) => {
     }
 
     // B. Reconcile with Gateway for non-demo paid orders
-    if (payment.gatewayOrderId && payment.status === 'SUCCESS') {
+    if (!isCashAtCounterPayment && payment.gatewayOrderId && payment.status === 'SUCCESS') {
       const gwCheck = await cashfreeGateway.getOrderPayments(payment.gatewayOrderId);
       if (gwCheck.success && gwCheck.payments && gwCheck.payments.length > 0) {
         const gwSuccessPayment = gwCheck.payments.find(p => p.payment_status === 'SUCCESS');
@@ -117,6 +123,34 @@ const runReconciliation = async (options = {}) => {
   });
 
   for (const refund of refunds) {
+    const refundPayment = refund.payment;
+    const isCashAtCounterRefund =
+      String(refundPayment?.paymentMethod || '').toLowerCase() === 'cash' ||
+      String(refundPayment?.gatewayOrderId || '').toLowerCase().startsWith('cash_order_') ||
+      refundPayment?.printJobs?.some(job => job?.paymentMode === 'CASH_AT_COUNTER');
+
+    if (isCashAtCounterRefund) {
+      if (['FAILED', 'PENDING', 'PROCESSING'].includes(refund.status)) {
+        const record = await recordDiscrepancy({
+          paymentId: refund.paymentId,
+          refundId: refund.id,
+          printJobId: refund.printJobId || refundPayment?.printJobs?.[0]?.id,
+          status: 'MANUAL_REVIEW_REQUIRED',
+          discrepancyType: 'CASH_REFUND_REQUIRES_MANUAL_SETTLEMENT',
+          details: {
+            message: 'Cash-at-counter refund cannot be processed through Cashfree. Verify whether the physical cash was returned and record the settlement with an authorized operator.',
+            amount: refund.amount,
+            refundStatus: refund.status,
+            failureReason: refund.failureReason || null
+          },
+          dryRun
+        });
+        findings.push(record);
+      }
+      // Do not query Cashfree refund status for a physical cash payment.
+      continue;
+    }
+
     // A. Check for Missing Credit Note on Successful Refunds with Invoices
     if (refund.status === 'SUCCESS') {
       const jobWithInvoice = refund.payment?.printJobs?.find(j => j.invoice);
@@ -240,7 +274,7 @@ const runReconciliation = async (options = {}) => {
 /**
  * Creates an append-only ReconciliationRecord if not in dryRun mode.
  */
-const recordDiscrepancy = async ({ paymentId, refundId, printJobId, status, discrepancyType, details, dryRun }) => {
+const recordDiscrepancy = async ({ paymentId, refundId, printJobId, status, discrepancyType, details, dispatchState = null, dryRun }) => {
   if (dryRun) {
     return { paymentId, refundId, status, discrepancyType, details, dryRun: true };
   }
@@ -257,6 +291,27 @@ const recordDiscrepancy = async ({ paymentId, refundId, printJobId, status, disc
 
   if (existing) return existing;
 
+  // Determine safe dispatchState if not explicitly provided
+  let effectiveDispatchState = dispatchState;
+  if (!effectiveDispatchState) {
+    if (discrepancyType === 'MISSING_CREDIT_NOTE') {
+      effectiveDispatchState = 'GATEWAY_CONFIRMED';
+    } else if (discrepancyType === 'GATEWAY_REFUND_FAILED') {
+      effectiveDispatchState = 'GATEWAY_FAILED';
+    } else if (discrepancyType === 'AMBIGUOUS_GATEWAY_OUTCOME') {
+      effectiveDispatchState = 'OUTCOME_UNKNOWN';
+    } else if (
+      status === 'MANUAL_REVIEW_REQUIRED' ||
+      discrepancyType === 'GATEWAY_PAYMENT_NOT_CONFIRMED' ||
+      discrepancyType === 'PAYMENT_AMOUNT_MISMATCH' ||
+      discrepancyType === 'DUPLICATE_WEBHOOK_EVENT'
+    ) {
+      effectiveDispatchState = 'MANUAL_REVIEW_REQUIRED';
+    } else {
+      effectiveDispatchState = 'NOT_DISPATCHED';
+    }
+  }
+
   return await prisma.reconciliationRecord.create({
     data: {
       paymentId: paymentId || null,
@@ -265,7 +320,8 @@ const recordDiscrepancy = async ({ paymentId, refundId, printJobId, status, disc
       status,
       discrepancyType,
       details: typeof details === 'string' ? details : JSON.stringify(details),
-      resolved: false
+      resolved: false,
+      dispatchState: effectiveDispatchState
     }
   });
 };
@@ -354,8 +410,11 @@ const getReconciliationRecords = async (options = {}) => {
   };
 };
 
+const reconciliationWorker = require('./reconciliationWorker.service');
+
 module.exports = {
   runReconciliation,
   resolveDiscrepancy,
-  getReconciliationRecords
+  getReconciliationRecords,
+  ...reconciliationWorker
 };
