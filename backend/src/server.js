@@ -329,6 +329,7 @@ const adminRoutes = require('./modules/admin/admin.routes');
 const jobsRoutes = require('./modules/jobs/jobs.routes');
 const uploadRoutes = require('./modules/upload/upload.routes');
 const machinesRoutes = require('./modules/machines/machines.routes');
+const productionBootstrapRoutes = require('./modules/machines/productionBootstrap.routes');
 const companiesRoutes = require('./modules/companies/companies.routes');
 const paymentsRoutes = require('./modules/payments/payments.routes');
 const subscriptionsRoutes = require('./modules/subscriptions/subscriptions.routes');
@@ -339,6 +340,8 @@ app.use('/api/admin', adminRoutes);
 app.use('/api/jobs', jobsRoutes);
 app.use('/api/upload', uploadRoutes);
 app.use('/api/machines', machinesRoutes);
+// Temporary, expiring, token-gated Production provisioning channel. Disabled when its short-lived token is absent.
+app.use('/api/internal-provisioning', productionBootstrapRoutes);
 app.use('/api/companies', companiesRoutes);
 app.use('/api/payments', paymentsRoutes);
 app.use('/api/subscriptions', subscriptionsRoutes);
