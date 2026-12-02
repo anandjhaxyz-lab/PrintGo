@@ -35,6 +35,20 @@ services:
           property: port
       - key: UPLOADS_DIR
         value: /opt/render/project/src/backend/uploads
+      - key: ADS_UPLOAD_DIR
+        value: /opt/render/project/src/backend/uploads/ads
+      - key: PRINTGO_EXPECTED_DATABASE_HOST
+        fromDatabase:
+          name: printgo-production-db
+          property: host
+      - key: PRINTGO_EXPECTED_DATABASE_NAME
+        fromDatabase:
+          name: printgo-production-db
+          property: database
+      - key: PRINTGO_EXPECTED_DATABASE_PORT
+        fromDatabase:
+          name: printgo-production-db
+          property: port
       - key: CASHFREE_ENV
         value: production
       - key: CASHFREE_APP_ID
