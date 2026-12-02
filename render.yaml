@@ -18,7 +18,7 @@ services:
       - key: NODE_ENV
         value: production
       - key: NODE_VERSION
-        value: "20.x"
+        value: 24.22.1
       - key: DATABASE_URL
         fromDatabase:
           name: printgo-production-db
