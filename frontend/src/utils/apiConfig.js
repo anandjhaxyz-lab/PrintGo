@@ -1,8 +1,13 @@
 /**
  * Centralized API & Socket Origin Resolver
- * Ensures split-origin deployments (e.g. HTTPS frontend on Vercel + HTTPS backend on Render/custom domain)
- * always preserve explicit VITE_API_URL rather than stripping it on https://.
+ * Supports split-origin deployments (static frontend + API backend).
  */
+
+const RENDER_API_ORIGINS = Object.freeze({
+  'printgo-frontend-production.onrender.com': 'https://printgo-backend-production.onrender.com',
+  'printgo-admin-staging.onrender.com': 'https://printgo-backend-staging.onrender.com',
+  'printgo-customer-staging.onrender.com': 'https://printgo-backend-staging.onrender.com',
+});
 
 const normalizeBaseUrl = (raw) => {
   if (!raw || typeof raw !== 'string') return '';
@@ -10,8 +15,10 @@ const normalizeBaseUrl = (raw) => {
 };
 
 /**
- * Returns the backend API base URL for REST and Socket.IO calls.
- * Accepts optional overrides for deterministic unit testing.
+ * Returns the backend API base URL for REST, uploads, and Socket.IO calls.
+ * Explicit VITE_API_URL always wins; known Render frontend hosts have safe
+ * environment-specific fallbacks so static builds do not silently use their
+ * own origin for /api and /uploads paths.
  */
 export const getApiUrl = ({ envApiUrl, locationObj } = {}) => {
   const configured = normalizeBaseUrl(
@@ -26,6 +33,12 @@ export const getApiUrl = ({ envApiUrl, locationObj } = {}) => {
     : (typeof window !== 'undefined' ? window.location : null);
 
   if (loc) {
+    const hostname = String(loc.hostname || '').toLowerCase();
+    const renderApiUrl = RENDER_API_ORIGINS[hostname];
+    if (renderApiUrl) {
+      return renderApiUrl;
+    }
+
     const port = String(loc.port || '');
     const isLocalDevPort = ['5173', '4173', '3000'].includes(port);
     if (isLocalDevPort && loc.hostname) {
