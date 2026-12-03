@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import { io } from 'socket.io-client';
 import { AdminLogin } from '../components/admin/AdminLogin';
@@ -25,6 +26,14 @@ import { ReportsView } from '../components/admin/views/ReportsView';
 import { AuditLogsView } from '../components/admin/views/AuditLogsView';
 
 const API_URL = import.meta.env.VITE_API_URL || '';
+const ADMIN_TABS = new Set([
+  'overview', 'jobs', 'printers', 'customers', 'payments', 'refunds',
+  'invoices', 'pricing', 'advertisements', 'reconciliation', 'shop', 'reports', 'audit'
+]);
+const getAdminTabFromSearch = (search) => {
+  const requestedTab = new URLSearchParams(search).get('tab');
+  return ADMIN_TABS.has(requestedTab) ? requestedTab : 'overview';
+};
 
 /**
  * Safely updates machine online status from server socket events,
@@ -69,6 +78,9 @@ export const updateMachineFromSocketEvent = (prevMachines, payload) => {
 };
 
 const AdminDashboard = () => {
+  const location = useLocation();
+  const navigate = useNavigate();
+
   // Authentication & Session
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [isAuthChecking, setIsAuthChecking] = useState(true);
@@ -76,7 +88,7 @@ const AdminDashboard = () => {
   const [authError, setAuthError] = useState('');
 
   // Navigation & Filters
-  const [currentTab, setCurrentTab] = useState('overview');
+  const [currentTab, setCurrentTab] = useState(() => getAdminTabFromSearch(location.search));
   const [period, setPeriod] = useState('30d');
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -410,6 +422,12 @@ const AdminDashboard = () => {
     return res.data;
   };
 
+  // Keep the active admin module in the URL so refresh, bookmarks, and browser Back/Forward restore it.
+  useEffect(() => {
+    const tabFromUrl = getAdminTabFromSearch(location.search);
+    setCurrentTab((current) => current === tabFromUrl ? current : tabFromUrl);
+  }, [location.search]);
+
   if (isAuthChecking) {
     return (
       <div
@@ -457,6 +475,14 @@ const AdminDashboard = () => {
 
   const isSuperadmin = currentUser?.role === 'SUPERADMIN';
 
+  const handleSelectTab = (tab) => {
+    if (!ADMIN_TABS.has(tab)) return;
+    setCurrentTab(tab);
+    const params = new URLSearchParams(location.search);
+    params.set('tab', tab);
+    navigate({ pathname: location.pathname, search: `?${params.toString()}`, hash: location.hash });
+  };
+
   // Tab Header Details
   const getTabHeader = () => {
     switch (currentTab) {
@@ -484,7 +510,7 @@ const AdminDashboard = () => {
       {/* Dark Navy Sidebar */}
       <AdminSidebar
         currentTab={currentTab}
-        onSelectTab={setCurrentTab}
+        onSelectTab={handleSelectTab}
         user={currentUser}
         onLogout={handleLogout}
         isOpen={sidebarOpen}

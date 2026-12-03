@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, act } from '@testing-library/react';
 import axios from 'axios';
 import { io } from 'socket.io-client';
+import { MemoryRouter } from 'react-router-dom';
 import AdminDashboard from '../pages/AdminDashboard';
 
 // Mock axios
@@ -32,7 +33,7 @@ vi.mock('socket.io-client', () => ({
   io: vi.fn(() => mockSocket),
 }));
 
-describe('Phase 3.12 — Admin Dashboard Real-Time Overview Refresh & Debounce', () => {
+describe('Phase 3.12 â€” Admin Dashboard Real-Time Overview Refresh & Debounce', () => {
   const initialOverviewData = {
     success: true,
     data: {
@@ -107,6 +108,18 @@ describe('Phase 3.12 — Admin Dashboard Real-Time Overview Refresh & Debounce',
     localStorage.clear();
   });
 
+  it('restores the requested admin tab from the URL after a refresh', async () => {
+    vi.useRealTimers();
+    render(
+      <MemoryRouter initialEntries={['/admin?tab=reports&utm_source=refresh-test']}>
+        <AdminDashboard />
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByText('Data Export Center')).toBeInTheDocument();
+    expect(screen.queryByText('Executive Overview')).not.toBeInTheDocument();
+  });
+
   it('keeps the login form hidden while restoring a saved admin session', async () => {
     let resolveAuth;
     axios.get.mockImplementation((url) => {
@@ -119,7 +132,7 @@ describe('Phase 3.12 — Admin Dashboard Real-Time Overview Refresh & Debounce',
       return Promise.resolve({ data: { success: true, data: [] } });
     });
 
-    render(<AdminDashboard />);
+    render(<MemoryRouter><AdminDashboard /></MemoryRouter>);
 
     expect(screen.getByRole('status')).toHaveTextContent('Restoring secure admin session');
     expect(screen.queryByText('Admin Login')).not.toBeInTheDocument();
@@ -138,7 +151,7 @@ describe('Phase 3.12 — Admin Dashboard Real-Time Overview Refresh & Debounce',
   });
 
   it('Refreshes GET /api/admin/analytics/overview and updates Overview stats on printer_status_update with machineId', async () => {
-    render(<AdminDashboard />);
+    render(<MemoryRouter><AdminDashboard /></MemoryRouter>);
 
     // Fast-forward auth verification and initial dashboard load
     await act(async () => {
@@ -199,7 +212,7 @@ describe('Phase 3.12 — Admin Dashboard Real-Time Overview Refresh & Debounce',
   });
 
   it('Coalesces multiple rapid printer_status_update bursts into a single overview refresh', async () => {
-    render(<AdminDashboard />);
+    render(<MemoryRouter><AdminDashboard /></MemoryRouter>);
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(10);
@@ -239,7 +252,7 @@ describe('Phase 3.12 — Admin Dashboard Real-Time Overview Refresh & Debounce',
   });
 
   it('Clears pending debounce timer on component unmount before disconnect', async () => {
-    const { unmount } = render(<AdminDashboard />);
+    const { unmount } = render(<MemoryRouter><AdminDashboard /></MemoryRouter>);
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(10);
@@ -275,7 +288,7 @@ describe('Phase 3.12 — Admin Dashboard Real-Time Overview Refresh & Debounce',
   });
 
   it('Does not schedule overview refresh if printer_status_update lacks machineId', async () => {
-    render(<AdminDashboard />);
+    render(<MemoryRouter><AdminDashboard /></MemoryRouter>);
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(10);
