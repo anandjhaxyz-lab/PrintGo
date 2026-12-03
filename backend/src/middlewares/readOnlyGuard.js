@@ -187,7 +187,7 @@ const PRODUCTION_MANUAL_CASH_RETURN_SERVICE_ID = 'srv-dbs3hlk9v7es73bje5hg';
 const PRODUCTION_MANUAL_CASH_RETURN_SERVICE_NAME = 'printgo-backend-production';
 const PRODUCTION_MANUAL_CASH_RETURN_GIT_BRANCH = 'fix/p1-production-blockers';
 const PRODUCTION_MANUAL_CASH_RETURN_PATTERN =
-  /^\\/api\\/admin\\/jobs\\/[A-Za-z0-9_-]{1,128}\\/confirm-cash-return$/;
+  /^\/api\/admin\/jobs\/[A-Za-z0-9_-]{1,128}\/confirm-cash-return$/;
 
 const isAllowedProductionManualCashReturn = (req) => {
   if (!req || typeof req !== 'object') return false;
