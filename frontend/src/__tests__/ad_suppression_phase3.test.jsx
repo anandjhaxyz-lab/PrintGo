@@ -60,6 +60,9 @@ describe('PrintGo Advertisement System — Phase 3 Frontend Tests', () => {
       const img = screen.getByRole('img');
       expect(img).toHaveAttribute('src', expect.stringContaining('/uploads/ads/promo.jpg'));
       expect(img.style.transition).toBe('opacity 420ms ease-out');
+      expect(img.style.opacity).toBe('0');
+      fireEvent.load(img);
+      await waitFor(() => expect(img.style.opacity).toBe('1'));
     });
 
     it('1.2 Renders null when advertisement list is empty', () => {

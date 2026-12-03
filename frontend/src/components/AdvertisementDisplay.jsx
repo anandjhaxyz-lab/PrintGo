@@ -196,6 +196,7 @@ export const AdvertisementDisplay = ({
     if (currentAd.type === 'IMAGE') {
       const durationMs = Math.max(2, currentAd.displayDuration || 5) * 1000;
       timerRef.current = setTimeout(() => {
+        setMediaVisible(false);
         setCurrentIndex(prev => (prev + 1) % validAds.length);
       }, durationMs);
     }
@@ -208,6 +209,7 @@ export const AdvertisementDisplay = ({
   // Video completion handler for multi-ad rotation
   const handleVideoEnded = () => {
     if (validAds.length > 1) {
+      setMediaVisible(false);
       setCurrentIndex(prev => (prev + 1) % validAds.length);
     } else if (videoRef.current) {
       // Single video: loop
@@ -223,10 +225,6 @@ export const AdvertisementDisplay = ({
 
   const mediaUrl = currentAd ? getFullMediaUrl(currentAd.mediaUrl) : '';
   const isVideo = currentAd?.type === 'VIDEO';
-
-  useEffect(() => {
-    setMediaVisible(false);
-  }, [mediaUrl]);
 
   const revealMedia = () => setMediaVisible(true);
 
@@ -392,6 +390,7 @@ export const AdvertisementDisplay = ({
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
+                setMediaVisible(false);
                 setCurrentIndex(idx);
               }}
               style={{
