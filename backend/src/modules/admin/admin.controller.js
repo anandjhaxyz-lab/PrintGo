@@ -3,6 +3,12 @@ const AppError = require('../../utils/AppError');
 const { computeIsOnline } = require('../machines/machines.service');
 const { computePrinterAvailability } = require('../../services/printerAvailability.service');
 
+// Prisma BigInt fields must be converted before sending nested admin records
+// through Express JSON responses. Dates retain their standard ISO JSON format.
+const serializeBigInts = (value) => JSON.parse(JSON.stringify(value, (_key, item) =>
+  typeof item === 'bigint' ? item.toString() : item
+));
+
 // @desc    Get global stats
 // @route   GET /api/admin/stats
 // @access  Private (SUPERADMIN only)
@@ -270,7 +276,7 @@ exports.getReconciliationRecords = async (req, res, next) => {
       status: req.query.status,
       resolved: req.query.resolved
     });
-    res.status(200).json(result);
+    res.status(200).json(serializeBigInts(result));
   } catch (error) {
     next(error);
   }
@@ -284,7 +290,7 @@ exports.getReconciliationById = async (req, res, next) => {
       include: { payment: true }
     });
     if (!record) return res.status(404).json({ success: false, error: 'Reconciliation record not found' });
-    res.status(200).json({ success: true, record });
+    res.status(200).json(serializeBigInts({ success: true, record }));
   } catch (error) {
     next(error);
   }
