@@ -71,6 +71,7 @@ export const updateMachineFromSocketEvent = (prevMachines, payload) => {
 const AdminDashboard = () => {
   // Authentication & Session
   const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [isAuthChecking, setIsAuthChecking] = useState(true);
   const [currentUser, setCurrentUser] = useState(null);
   const [authError, setAuthError] = useState('');
 
@@ -107,6 +108,8 @@ const AdminDashboard = () => {
     if (token) {
       axios.defaults.headers.common['Authorization'] = `Bearer ${token}`;
       verifyToken();
+    } else {
+      setIsAuthChecking(false);
     }
   }, []);
 
@@ -123,6 +126,9 @@ const AdminDashboard = () => {
       setIsAuthenticated(false);
       setCurrentUser(null);
       localStorage.removeItem('adminToken');
+      delete axios.defaults.headers.common['Authorization'];
+    } finally {
+      setIsAuthChecking(false);
     }
   };
 
@@ -403,6 +409,47 @@ const AdminDashboard = () => {
     }
     return res.data;
   };
+
+  if (isAuthChecking) {
+    return (
+      <div
+        role="status"
+        aria-live="polite"
+        style={{
+          minHeight: '100vh',
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: 'center',
+          gap: '14px',
+          background: '#0b1220',
+          color: '#e2e8f0'
+        }}
+      >
+        <div style={{
+          width: 46,
+          height: 46,
+          borderRadius: 12,
+          border: '1px solid rgba(212,175,55,0.65)',
+          display: 'grid',
+          placeItems: 'center',
+          color: '#D4AF37',
+          fontWeight: 900,
+          letterSpacing: '0.04em'
+        }}>S3K</div>
+        <span style={{ fontSize: '0.9rem', color: '#94a3b8' }}>Restoring secure admin session…</span>
+        <span aria-hidden="true" style={{
+          width: 22,
+          height: 22,
+          borderRadius: '50%',
+          border: '2px solid rgba(148,163,184,0.25)',
+          borderTopColor: '#D4AF37',
+          animation: 's3k-admin-auth-spin 0.8s linear infinite'
+        }} />
+        <style>{'@keyframes s3k-admin-auth-spin { to { transform: rotate(360deg); } }'}</style>
+      </div>
+    );
+  }
 
   if (!isAuthenticated) {
     return <AdminLogin onLogin={handleLogin} authError={authError} />;

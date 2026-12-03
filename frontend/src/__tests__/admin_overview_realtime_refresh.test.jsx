@@ -107,6 +107,36 @@ describe('Phase 3.12 — Admin Dashboard Real-Time Overview Refresh & Debounce',
     localStorage.clear();
   });
 
+  it('keeps the login form hidden while restoring a saved admin session', async () => {
+    let resolveAuth;
+    axios.get.mockImplementation((url) => {
+      if (url.includes('/api/auth/me')) {
+        return new Promise((resolve) => { resolveAuth = resolve; });
+      }
+      if (url.includes('/api/admin/analytics/overview')) {
+        return Promise.resolve({ data: initialOverviewData });
+      }
+      return Promise.resolve({ data: { success: true, data: [] } });
+    });
+
+    render(<AdminDashboard />);
+
+    expect(screen.getByRole('status')).toHaveTextContent('Restoring secure admin session');
+    expect(screen.queryByText('Admin Login')).not.toBeInTheDocument();
+
+    await act(async () => {
+      resolveAuth({
+        data: {
+          success: true,
+          user: { id: 'u1', name: 'Super Admin', role: 'SUPERADMIN', email: 'admin@printgo.in' },
+        },
+      });
+    });
+
+    expect(screen.queryByText('Admin Login')).not.toBeInTheDocument();
+    expect(screen.getByText('Executive Overview')).toBeInTheDocument();
+  });
+
   it('Refreshes GET /api/admin/analytics/overview and updates Overview stats on printer_status_update with machineId', async () => {
     render(<AdminDashboard />);
 
