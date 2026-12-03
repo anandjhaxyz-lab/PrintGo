@@ -305,4 +305,80 @@ describe('Socket.IO Tenant Isolation & Global Admin Room Boundary', () => {
     expect(mockIo.to).not.toHaveBeenCalledWith('company_other_tenant');
     expect(mockIo.to).not.toHaveBeenCalledWith('admins');
   });
+
+  test('cash-at-counter spooler failure creates a manual-settlement review and never calls Cashfree', async () => {
+    const handlers = {};
+    const currentJob = {
+      id: 'cash-spooler-job-id',
+      shortId: 'cashspooler01',
+      status: 'PRINTING',
+      machineId: 'machine-cash',
+      paymentId: 'cash-payment-id',
+      paymentMode: 'CASH_AT_COUNTER',
+      printerDeviceId: 'cash-device-id',
+      printerWindowsQueueName: 'Canon Generic Plus UFR II (Copy 2)'
+    };
+    const failedJob = {
+      ...currentJob,
+      status: 'FAILED',
+      payment: {
+        id: 'cash-payment-id',
+        status: 'SUCCESS',
+        amount: 2,
+        currency: 'INR',
+        paymentMethod: 'cash',
+        paymentGroup: 'cash',
+        gatewayOrderId: 'cash_order_cashspooler01'
+      }
+    };
+
+    const spies = [];
+    const paymentsService = require('../src/modules/payments/payments.service');
+    try {
+      spies.push(jest.spyOn(prisma.printJob, 'findMany').mockResolvedValue([]));
+      spies.push(jest.spyOn(prisma.printJob, 'findUnique').mockResolvedValue(currentJob));
+      spies.push(jest.spyOn(prisma.printJob, 'update').mockResolvedValue(failedJob));
+      spies.push(jest.spyOn(prisma.reconciliationRecord, 'findFirst').mockResolvedValue(null));
+      spies.push(jest.spyOn(prisma.reconciliationRecord, 'create').mockImplementation(async ({ data }) => ({
+        id: 'cash-review-record-id',
+        ...data
+      })));
+      const refundSpy = jest.spyOn(paymentsService, 'refundPayment').mockResolvedValue({ success: true });
+      spies.push(refundSpy);
+
+      const printerSocket = {
+        id: 'socket-cash-printer',
+        userType: 'printer',
+        machineId: 'machine-cash',
+        machineName: 'Cash Settlement Test Machine',
+        join: jest.fn(),
+        emit: jest.fn(),
+        on: jest.fn((event, handler) => { handlers[event] = handler; })
+      };
+
+      connectionHandler(printerSocket);
+      expect(handlers.print_spooler_error).toBeDefined();
+
+      await handlers.print_spooler_error({
+        jobId: currentJob.shortId,
+        error: 'Agent could not submit document',
+        printerDeviceId: currentJob.printerDeviceId,
+        windowsPrinterName: currentJob.printerWindowsQueueName
+      });
+
+      expect(prisma.reconciliationRecord.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          paymentId: 'cash-payment-id',
+          printJobId: 'cash-spooler-job-id',
+          status: 'MANUAL_REVIEW_REQUIRED',
+          discrepancyType: 'CASH_REFUND_REQUIRES_MANUAL_SETTLEMENT',
+          resolved: false
+        })
+      });
+      expect(refundSpy).not.toHaveBeenCalled();
+    } finally {
+      for (const spy of spies.reverse()) spy.mockRestore();
+    }
+  });
+
 });
