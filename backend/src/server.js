@@ -226,7 +226,9 @@ const uploadsDir = process.env.UPLOADS_DIR || path.join(__dirname, '../uploads')
 if (!fs.existsSync(uploadsDir)) {
   fs.mkdirSync(uploadsDir);
 }
-// Public static media hosting for customer-facing promotional advertisements
+// Public ad media is intentionally embedded by the separate customer portal, kiosk, and admin origins.
+// Override Helmet's global same-origin CORP policy only for this public advertisement asset path.
+app.use('/uploads/ads', helmet.crossOriginResourcePolicy({ policy: 'cross-origin' }));
 const adsUploadsDir = getAdsUploadsDir();
 app.use('/uploads/ads', express.static(adsUploadsDir, { maxAge: '1d', acceptRanges: true }));
 app.use('/uploads/ads', (req, res) => {
