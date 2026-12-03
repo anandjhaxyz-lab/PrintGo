@@ -678,12 +678,18 @@ exports.confirmManualCashReturn = async (req, res, next) => {
       reason: req.body?.reason,
       user: req.user
     });
-    res.status(result.alreadySettled ? 200 : 201).json({
+    // Prisma BigInt fields (for example ReconciliationRecord.fencingToken)
+    // are not JSON-serializable by Express. Convert them to decimal strings
+    // after the transaction has committed, preserving the audit record.
+    const safeResult = JSON.parse(JSON.stringify(result, (_key, value) =>
+      typeof value === 'bigint' ? value.toString() : value
+    ));
+    res.status(safeResult.alreadySettled ? 200 : 201).json({
       success: true,
-      message: result.alreadySettled
+      message: safeResult.alreadySettled
         ? `Manual cash return for job ${req.params.shortId} was already recorded.`
         : `Physical cash return recorded for job ${req.params.shortId}.`,
-      ...result
+      ...safeResult
     });
   } catch (error) {
     next(error);
