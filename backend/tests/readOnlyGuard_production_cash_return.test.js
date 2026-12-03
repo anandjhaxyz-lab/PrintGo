@@ -57,6 +57,7 @@ describe('readOnlyGuard — exact Production manual cash-return gate', () => {
     ['non-Superadmin',{user:{id:'staff-1',role:'STAFF'}}],
     ['wrong method',{method:'PUT'}],
     ['wrong path',{originalUrl:'/api/admin/jobs/1070ddbb/confirm-cash'}],
+    ['different job',{originalUrl:'/api/admin/jobs/another-job/confirm-cash-return'}],
     ['cash not confirmed',{body:{amount:2,cashReturned:false,reason:'Customer did not confirm cash.'}}],
     ['wrong amount',{body:{amount:-2,cashReturned:true,reason:'Customer physically received cash.'}}],
     ['unexpected body key',{body:{amount:2,cashReturned:true,reason:'Customer physically received cash.',paymentStatus:'REFUNDED'}}]
