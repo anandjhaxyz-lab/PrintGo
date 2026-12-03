@@ -223,7 +223,12 @@ describe('Manual cash settlement workflow', () => {
       user: { id: 'staff-1', role: 'STAFF' }
     })).rejects.toMatchObject({ statusCode: 403 });
 
-    expect(prisma.$transaction).not.toHaveBeenCalled();
+    // The wrong-amount case must read the server-authoritative payment inside
+    // a transaction, but no reconciliation or activity write may occur.
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(tx.reconciliationRecord.create).not.toHaveBeenCalled();
+    expect(tx.reconciliationRecord.update).not.toHaveBeenCalled();
+    expect(tx.activityLog.create).not.toHaveBeenCalled();
   });
 
   test('does not settle jobs that are not FAILED or not cash-at-counter', async () => {
