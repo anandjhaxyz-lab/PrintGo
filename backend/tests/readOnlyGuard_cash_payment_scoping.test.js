@@ -81,7 +81,7 @@ describe('readOnlyGuard — Cash Payment Scoping & Security Suite', () => {
     return { req, res, next };
   };
 
-  const TWO_TWO_CASH_TARGET_ROUTES = [
+  const TWO_CASH_TARGET_ROUTES = [
     { method: 'PUT', path: '/api/machines/d010496f-f176-41fe-9c98-efd2213a4a0e/payment-mode' },
     { method: 'POST', path: '/api/admin/jobs/e7a3b19c/confirm-cash' }
   ];
