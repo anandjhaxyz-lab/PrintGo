@@ -661,3 +661,31 @@ exports.confirmCashPayment = async (req, res, next) => {
     next(error);
   }
 };
+
+
+/**
+ * Record a physical cash return for a failed cash-at-counter print job.
+ * Audit-only: never calls Cashfree, changes the original successful payment,
+ * or retries printing.
+ */
+exports.confirmManualCashReturn = async (req, res, next) => {
+  try {
+    const { confirmManualCashReturn } = require('../../services/cashSettlement.service');
+    const result = await confirmManualCashReturn({
+      shortId: req.params.shortId,
+      amount: req.body?.amount,
+      cashReturned: req.body?.cashReturned,
+      reason: req.body?.reason,
+      user: req.user
+    });
+    res.status(result.alreadySettled ? 200 : 201).json({
+      success: true,
+      message: result.alreadySettled
+        ? `Manual cash return for job ${req.params.shortId} was already recorded.`
+        : `Physical cash return recorded for job ${req.params.shortId}.`,
+      ...result
+    });
+  } catch (error) {
+    next(error);
+  }
+};
