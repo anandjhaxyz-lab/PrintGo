@@ -22,13 +22,26 @@ describe('PrintGo Advertisement System — Phase 3 Frontend Tests', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     global.fetch = vi.fn();
+    vi.stubGlobal('Image', class MockImage {
+      constructor() {
+        this.complete = false;
+        this.naturalWidth = 1200;
+      }
+      set src(value) {
+        this._src = value;
+        this.complete = true;
+        queueMicrotask(() => this.onload?.());
+      }
+      get src() { return this._src; }
+      decode() { return Promise.resolve(); }
+    });
   });
 
   // =========================================================================
   // 1. ADVERTISEMENT DISPLAY COMPONENT
   // =========================================================================
   describe('1. AdvertisementDisplay Component', () => {
-    it('1.1 Renders image advertisement correctly with title and media URL', () => {
+    it('1.1 Preloads image advertisement before revealing it and keeps the media URL', async () => {
       const mockAds = [
         {
           id: 'ad-1',
@@ -43,9 +56,10 @@ describe('PrintGo Advertisement System — Phase 3 Frontend Tests', () => {
 
       render(<AdvertisementDisplay ads={mockAds} />);
 
-      expect(screen.getByText('Color Prints Promo')).toBeInTheDocument();
+      expect(await screen.findByText('Color Prints Promo')).toBeInTheDocument();
       const img = screen.getByRole('img');
       expect(img).toHaveAttribute('src', expect.stringContaining('/uploads/ads/promo.jpg'));
+      expect(img.style.transition).toBe('opacity 420ms ease-out');
     });
 
     it('1.2 Renders null when advertisement list is empty', () => {

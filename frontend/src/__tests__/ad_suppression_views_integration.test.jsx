@@ -78,6 +78,19 @@ describe('PrintGo Phase 3 — KioskView & MobileView Advertisement Integration T
     originalFetch = globalThis.fetch;
     mockFetch = vi.fn();
     globalThis.fetch = mockFetch;
+    vi.stubGlobal('Image', class MockImage {
+      constructor() {
+        this.complete = false;
+        this.naturalWidth = 1200;
+      }
+      set src(value) {
+        this._src = value;
+        this.complete = true;
+        queueMicrotask(() => this.onload?.());
+      }
+      get src() { return this._src; }
+      decode() { return Promise.resolve(); }
+    });
   });
 
   afterEach(() => {

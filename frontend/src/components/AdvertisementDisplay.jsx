@@ -4,6 +4,51 @@ import { getApiUrl } from '../utils/apiConfig';
 
 const API_URL = getApiUrl();
 
+// Decode the first frame before mounting the ad card so customers never see a blank/broken image flash.
+const preloadAdvertisementMedia = (ad) => new Promise((resolve) => {
+  if (!ad?.mediaUrl) return resolve(false);
+  const url = ad.mediaUrl.startsWith('http://') || ad.mediaUrl.startsWith('https://')
+    ? ad.mediaUrl
+    : `${API_URL}${ad.mediaUrl.startsWith('/') ? '' : '/'}${ad.mediaUrl}`;
+
+  if (ad.type === 'VIDEO') {
+    const video = document.createElement('video');
+    video.preload = 'auto';
+    video.muted = true;
+    video.playsInline = true;
+    const cleanup = () => {
+      video.removeEventListener('loadeddata', onReady);
+      video.removeEventListener('error', onError);
+    };
+    const onReady = () => { cleanup(); resolve(true); };
+    const onError = () => { cleanup(); resolve(false); };
+    video.addEventListener('loadeddata', onReady, { once: true });
+    video.addEventListener('error', onError, { once: true });
+    video.src = url;
+    video.load();
+    return;
+  }
+
+  const image = new Image();
+  image.decoding = 'async';
+  image.fetchPriority = 'high';
+  image.onload = async () => {
+    try {
+      if (typeof image.decode === 'function') await image.decode();
+      resolve(true);
+    } catch (_) {
+      resolve(image.naturalWidth > 0);
+    }
+  };
+  image.onerror = () => resolve(false);
+  image.src = url;
+  if (image.complete && image.naturalWidth > 0) {
+    Promise.resolve(typeof image.decode === 'function' ? image.decode() : true)
+      .then(() => resolve(true))
+      .catch(() => resolve(image.naturalWidth > 0));
+  }
+});
+
 export const AdvertisementDisplay = ({
   ads: initialAds,
   sessionToken,
@@ -11,22 +56,65 @@ export const AdvertisementDisplay = ({
   placement,
   onSuppressed
 }) => {
-  const [ads, setAds] = useState(initialAds || []);
+  const [ads, setAds] = useState([]);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [isPaused, setIsPaused] = useState(false);
   const [isMuted, setIsMuted] = useState(true);
   const [failedIds, setFailedIds] = useState(new Set());
+  const [mediaVisible, setMediaVisible] = useState(false);
+  const [isLoadingAds, setIsLoadingAds] = useState(!initialAds);
   const videoRef = useRef(null);
   const timerRef = useRef(null);
 
-  // Fetch active ads if not provided via props
+  // Preload and decode the first creative before revealing the ad card; warm the next slides in parallel.
   useEffect(() => {
-    if (initialAds) {
-      setAds(initialAds);
-      return;
-    }
-
     let isMounted = true;
+
+    const publishPreparedAds = async (list) => {
+      const candidates = Array.isArray(list) ? list : [];
+      if (candidates.length === 0) {
+        if (isMounted) {
+          setAds([]);
+          setIsLoadingAds(false);
+        }
+        return;
+      }
+
+      let firstReadyIndex = -1;
+      for (let index = 0; index < candidates.length; index += 1) {
+        const ready = await preloadAdvertisementMedia(candidates[index]);
+        if (!isMounted) return;
+        if (ready) {
+          firstReadyIndex = index;
+          break;
+        }
+        setFailedIds((prev) => new Set([...prev, candidates[index].id]));
+      }
+
+      if (!isMounted) return;
+      if (firstReadyIndex < 0) {
+        setAds([]);
+        setIsLoadingAds(false);
+        return;
+      }
+
+      const orderedAds = [
+        ...candidates.slice(firstReadyIndex),
+        ...candidates.slice(0, firstReadyIndex)
+      ];
+      setCurrentIndex(0);
+      setMediaVisible(false);
+      setAds(orderedAds);
+      setIsLoadingAds(false);
+
+      // Warm remaining slides without delaying the first visible advertisement.
+      orderedAds.slice(1).forEach((ad) => { void preloadAdvertisementMedia(ad); });
+    };
+
+    if (initialAds) {
+      void publishPreparedAds(initialAds);
+      return () => { isMounted = false; };
+    }
 
     const fetchAds = async () => {
       try {
@@ -37,9 +125,7 @@ export const AdvertisementDisplay = ({
         const queryString = params.toString();
         const url = `${API_URL}/api/advertisements/active${queryString ? `?${queryString}` : ''}`;
         const headers = {};
-        if (sessionToken) {
-          headers['Authorization'] = `Bearer ${sessionToken}`;
-        }
+        if (sessionToken) headers.Authorization = `Bearer ${sessionToken}`;
 
         const res = await fetch(url, { headers });
         const data = await res.json();
@@ -48,21 +134,24 @@ export const AdvertisementDisplay = ({
         if (data?.success) {
           if (data.suppressed) {
             setAds([]);
+            setIsLoadingAds(false);
             if (onSuppressed) onSuppressed(data.reason);
           } else if (Array.isArray(data.advertisements)) {
-            setAds(data.advertisements);
+            await publishPreparedAds(data.advertisements);
+          } else {
+            setIsLoadingAds(false);
           }
+        } else {
+          setIsLoadingAds(false);
         }
       } catch (e) {
         console.warn('Could not load advertisements:', e);
+        if (isMounted) setIsLoadingAds(false);
       }
     };
 
-    fetchAds();
-
-    return () => {
-      isMounted = false;
-    };
+    void fetchAds();
+    return () => { isMounted = false; };
   }, [initialAds, sessionToken, publicCode, placement, onSuppressed]);
 
   // Clean unmount guard: pause any playing video
@@ -132,13 +221,24 @@ export const AdvertisementDisplay = ({
     setFailedIds(prev => new Set([...prev, adId]));
   };
 
-  // If no advertisements exist, hide cleanly
-  if (validAds.length === 0 || !currentAd) {
-    return null;
-  }
+  const mediaUrl = currentAd ? getFullMediaUrl(currentAd.mediaUrl) : '';
+  const isVideo = currentAd?.type === 'VIDEO';
 
-  const mediaUrl = getFullMediaUrl(currentAd.mediaUrl);
-  const isVideo = currentAd.type === 'VIDEO';
+  useEffect(() => {
+    setMediaVisible(false);
+  }, [mediaUrl]);
+
+  const revealMedia = () => setMediaVisible(true);
+
+  // Reserve the final 16:9 slot while the first creative is being fetched and decoded.
+  if (validAds.length === 0 || !currentAd) {
+    if (!isLoadingAds) return null;
+    return (
+      <div className="s3k-ad-card s3k-ad-loading" aria-label="Preparing advertisement">
+        <span>Preparing promotion…</span>
+      </div>
+    );
+  }
 
   return (
     <div 
@@ -172,6 +272,7 @@ export const AdvertisementDisplay = ({
           playsInline
           loop={validAds.length === 1}
           onEnded={handleVideoEnded}
+          onLoadedData={revealMedia}
           onError={() => handleMediaError(currentAd.id)}
           className="s3k-ad-media"
           style={{
@@ -180,7 +281,9 @@ export const AdvertisementDisplay = ({
             objectFit: 'cover',
             objectPosition: 'center',
             background: '#000000',
-            display: 'block'
+            display: 'block',
+            opacity: mediaVisible ? 1 : 0,
+            transition: 'opacity 420ms ease-out'
           }}
         />
       ) : (
@@ -188,6 +291,7 @@ export const AdvertisementDisplay = ({
           key={mediaUrl}
           src={mediaUrl}
           alt={currentAd.title}
+          onLoad={revealMedia}
           onError={() => handleMediaError(currentAd.id)}
           className="s3k-ad-media"
           style={{
@@ -195,7 +299,9 @@ export const AdvertisementDisplay = ({
             height: '100%',
             objectFit: 'cover',
             objectPosition: 'center',
-            display: 'block'
+            display: 'block',
+            opacity: mediaVisible ? 1 : 0,
+            transition: 'opacity 420ms ease-out'
           }}
         />
       )}
