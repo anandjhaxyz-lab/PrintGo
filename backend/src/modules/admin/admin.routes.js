@@ -31,6 +31,7 @@ router.get('/reports/:type/export', restrictTo('SUPERADMIN', 'FRANCHISEE'), admi
 // PRINT JOB DISPATCH & RECONCILIATION
 // ==============================================
 router.post('/jobs/:shortId/confirm-cash', restrictTo('SUPERADMIN', 'FRANCHISEE', 'STAFF'), adminController.confirmCashPayment);
+router.post('/jobs/:shortId/confirm-cash-return', restrictTo('SUPERADMIN'), adminController.confirmManualCashReturn);
 
 router.post('/dispatch-job', restrictTo('SUPERADMIN'), async (req, res, next) => {
   try {
