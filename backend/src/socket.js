@@ -674,24 +674,39 @@ const setupSockets = (io) => {
           include: { document: true, payment: true }
         });
 
-        // This event is used for Agent failures before durable driver intent,
-        // including a final backend authorization denial. Refund only payments
-        // that have already reached SUCCESS and use a stable idempotency key.
         if (failedJob.paymentId && failedJob.payment?.status === 'SUCCESS') {
-          try {
-            const paymentsService = require('./modules/payments/payments.service');
-            await paymentsService.refundPayment(
-              failedJob.shortId,
-              null,
-              `Automatic refund: Printer Agent could not submit the document. ${error || 'Unknown spooler error'}`,
-              {
-                initiatedBy: 'SYSTEM',
-                preserveJobStatus: true,
-                idempotencyKey: `agent_spooler_failure_${failedJob.id}_${failedJob.paymentId}`
+          const cashSettlementService = require('./services/cashSettlement.service');
+          if (cashSettlementService.isCashAtCounterPayment(failedJob)) {
+            // Physical counter cash is not a Cashfree payment. Create one
+            // operator-review record and never create a gateway Refund row.
+            try {
+              const review = await cashSettlementService.recordManualCashSettlementReview({
+                job: failedJob,
+                code: 'PRINT_SPOOLER_FAILURE',
+                reason: error || 'Printer Agent could not submit the document.'
+              });
+              if (review?.created) {
+                logger.warn(`Manual cash settlement review created for failed job ${jobId}.`);
               }
-            );
-          } catch (refundError) {
-            logger.error(`Automatic refund failed for spooler error on job ${jobId}:`, refundError);
+            } catch (reviewError) {
+              logger.error(`Could not record manual cash settlement review for job ${jobId}:`, reviewError);
+            }
+          } else {
+            try {
+              const paymentsService = require('./modules/payments/payments.service');
+              await paymentsService.refundPayment(
+                failedJob.shortId,
+                null,
+                `Automatic refund: Printer Agent could not submit the document. ${error || 'Unknown spooler error'}`,
+                {
+                  initiatedBy: 'SYSTEM',
+                  preserveJobStatus: true,
+                  idempotencyKey: `agent_spooler_failure_${failedJob.id}_${failedJob.paymentId}`
+                }
+              );
+            } catch (refundError) {
+              logger.error(`Automatic refund failed for spooler error on job ${jobId}:`, refundError);
+            }
           }
         }
       } catch (err) {
