@@ -17,7 +17,7 @@ const ALLOWED_AD_MUTATION_PATTERNS = [
 
 const ALLOWED_CASH_MUTATION_PATTERNS = [
   { method: 'PUT', regex: /^\/api\/machines\/[^/]+\/payment-mode$/ },
-  { method: 'POST', regex: /^\/api\/admin\/jobs\/[^/]+\/confirm-cash$/ }
+  { method: 'POST', regex: /^\/api\/admin\/jobs\/[^/]+\/confirm-cash$/ },
   { method: 'POST', regex: /^\/api\/admin\/jobs\/[^/]+\/confirm-cash-return$/ }
 ];
 
