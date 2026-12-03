@@ -183,6 +183,35 @@ const isAllowedAdMutation = (req) => {
   );
 };
 
+const PRODUCTION_MANUAL_CASH_RETURN_SERVICE_ID = 'srv-dbs3hlk9v7es73bje5hg';
+const PRODUCTION_MANUAL_CASH_RETURN_SERVICE_NAME = 'printgo-backend-production';
+const PRODUCTION_MANUAL_CASH_RETURN_GIT_BRANCH = 'fix/p1-production-blockers';
+const PRODUCTION_MANUAL_CASH_RETURN_PATTERN =
+  /^\/api\/admin\/jobs\/[A-Za-z0-9_-]{1,128}\/confirm-cash-return$/;
+
+const isAllowedProductionManualCashReturn = (req) => {
+  if (!req || typeof req !== 'object') return false;
+  if (process.env.APP_ENV !== 'production') return false;
+  if (process.env.RENDER !== 'true') return false;
+  if (process.env.RENDER_SERVICE_ID !== PRODUCTION_MANUAL_CASH_RETURN_SERVICE_ID) return false;
+  if (process.env.RENDER_SERVICE_NAME !== PRODUCTION_MANUAL_CASH_RETURN_SERVICE_NAME) return false;
+  if (process.env.RENDER_GIT_BRANCH !== PRODUCTION_MANUAL_CASH_RETURN_GIT_BRANCH) return false;
+  if (process.env.PRODUCTION_MANUAL_CASH_RETURN_ENABLED !== 'true') return false;
+  if ((req.method || '').toUpperCase() !== 'POST') return false;
+  if (!PRODUCTION_MANUAL_CASH_RETURN_PATTERN.test(getCleanPath(req))) return false;
+  if (req.user?.role !== 'SUPERADMIN' || typeof req.user?.id !== 'string' || !req.user.id.trim()) return false;
+  const body = req.body;
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
+  const allowedKeys = new Set(['amount', 'cashReturned', 'reason']);
+  if (Object.keys(body).some(key => !allowedKeys.has(key))) return false;
+  if (body.cashReturned !== true) return false;
+  const amount = Number(body.amount);
+  if (!Number.isFinite(amount) || amount <= 0) return false;
+  if (typeof body.reason !== 'string' || body.reason.trim().length < 10 || body.reason.trim().length > 500) return false;
+  logger?.warn?.('[READ_ONLY_GUARD] Authorized exact Production Superadmin manual cash-return endpoint.');
+  return true;
+};
+
 const isAllowedCashMutation = (req) => {
   if (process.env.APP_ENV !== 'staging' || process.env.ALLOW_CASH_PAYMENT_MUTATIONS !== 'true') {
     return false;
@@ -320,6 +349,10 @@ const readOnlyGuard = (req, res, next) => {
         return next();
       }
 
+      if (isAllowedProductionManualCashReturn(req)) {
+        return next();
+      }
+
       if (isAllowedCashMutation(req)) {
         return next();
       }
@@ -364,6 +397,9 @@ module.exports = {
   readOnlyGuard,
   isAllowedAdMutation,
   isAllowedCashMutation,
+  isAllowedProductionManualCashReturn,
+  PRODUCTION_MANUAL_CASH_RETURN_SERVICE_ID,
+  PRODUCTION_MANUAL_CASH_RETURN_GIT_BRANCH,
   isAllowedStagingPaymentModeConfig,
   isAllowedStagingPrinterApproval,
   isAllowedStagingCanonDisable,
