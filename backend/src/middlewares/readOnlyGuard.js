@@ -17,9 +17,40 @@ const ALLOWED_AD_MUTATION_PATTERNS = [
 
 const ALLOWED_CASH_MUTATION_PATTERNS = [
   { method: 'PUT', regex: /^\/api\/machines\/[^/]+\/payment-mode$/ },
-  { method: 'POST', regex: /^\/api\/admin\/jobs\/[^/]+\/confirm-cash$/ },
-  { method: 'POST', regex: /^\/api\/admin\/jobs\/[^/]+\/confirm-cash-return$/ }
+  { method: 'POST', regex: /^\/api\/admin\/jobs\/[^/]+\/confirm-cash$/ }
 ];
+
+// Exact, separate staging-only permission for an audited physical cash return.
+// It does NOT enable the broader cash-mutation allowlist.
+const STAGING_MANUAL_CASH_RETURN_GIT_BRANCH = 'fix/staging-legacy-qr-revoke-guard';
+const STAGING_MANUAL_CASH_RETURN_PATTERN =
+  /^\/api\/admin\/jobs\/[A-Za-z0-9_-]{1,128}\/confirm-cash-return$/;
+
+const isAllowedStagingManualCashReturn = (req) => {
+  if (!req || typeof req !== 'object') return false;
+  if (process.env.APP_ENV !== 'staging') return false;
+  if (process.env.RENDER !== 'true') return false;
+  if (process.env.RENDER_SERVICE_ID !== STAGING_SERVICE_ID) return false;
+  if (process.env.RENDER_SERVICE_NAME !== STAGING_SERVICE_NAME) return false;
+  if (process.env.RENDER_GIT_BRANCH !== STAGING_MANUAL_CASH_RETURN_GIT_BRANCH) return false;
+  if (process.env.STAGING_MANUAL_CASH_RETURN_ENABLED !== 'true') return false;
+  if ((req.method || '').toUpperCase() !== 'POST') return false;
+  if (!STAGING_MANUAL_CASH_RETURN_PATTERN.test(getCleanPath(req))) return false;
+  if (req.user?.role !== 'SUPERADMIN' || typeof req.user?.id !== 'string' || !req.user.id.trim()) return false;
+
+  const body = req.body;
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
+  const allowedKeys = new Set(['amount', 'cashReturned', 'reason']);
+  if (Object.keys(body).some(key => !allowedKeys.has(key))) return false;
+  if (body.cashReturned !== true) return false;
+
+  const amount = Number(body.amount);
+  if (!Number.isFinite(amount) || amount <= 0) return false;
+  if (typeof body.reason !== 'string' || body.reason.trim().length < 10 || body.reason.trim().length > 500) return false;
+
+  logger?.warn?.('[READ_ONLY_GUARD] Authorized exact staging Superadmin manual cash-return endpoint.');
+  return true;
+};
 
 const STAGING_PRINTER_APPROVAL_PATTERN = /^\/api\/admin\/printer-discoveries\/[a-zA-Z0-9_-]+\/approve$/;
 // One-device emergency staging exception. Immutable ID read from staging DB.
@@ -321,6 +352,10 @@ const readOnlyGuard = (req, res, next) => {
         return next();
       }
 
+      if (isAllowedStagingManualCashReturn(req)) {
+        return next();
+      }
+
       if (isAllowedCashMutation(req)) {
         return next();
       }
@@ -365,6 +400,8 @@ module.exports = {
   readOnlyGuard,
   isAllowedAdMutation,
   isAllowedCashMutation,
+  isAllowedStagingManualCashReturn,
+  STAGING_MANUAL_CASH_RETURN_GIT_BRANCH,
   isAllowedStagingPaymentModeConfig,
   isAllowedStagingPrinterApproval,
   isAllowedStagingCanonDisable,

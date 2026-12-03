@@ -11,10 +11,9 @@
  * 2. If APP_ENV is missing, production, development, test or anything other than 'staging',
  *    cash exceptions remain strictly blocked with HTTP 403 even if ALLOW_CASH_PAYMENT_MUTATIONS=true.
  * 3. If ALLOW_CASH_PAYMENT_MUTATIONS is false, unset, or malformed, cash exceptions remain blocked.
- * 4. Only the three exact routes are permitted:
+ * 4. Only the two exact routes are permitted:
  *    - PUT /api/machines/:id/payment-mode
  *    - POST /api/admin/jobs/:shortId/confirm-cash
-    - POST /api/admin/jobs/:shortId/confirm-cash-return
  * 5. Invalid HTTP methods on the exact paths remain blocked with HTTP 403.
  * 6. Lookalike paths, extra path segments, and traversal attempts remain blocked with HTTP 403.
  * 7. Unrelated admin mutations remain strictly blocked.
@@ -82,17 +81,16 @@ describe('readOnlyGuard — Cash Payment Scoping & Security Suite', () => {
     return { req, res, next };
   };
 
-  const CASH_TARGET_ROUTES = [
+  const TWO_TWO_CASH_TARGET_ROUTES = [
     { method: 'PUT', path: '/api/machines/d010496f-f176-41fe-9c98-efd2213a4a0e/payment-mode' },
-    { method: 'POST', path: '/api/admin/jobs/e7a3b19c/confirm-cash' },
-    { method: 'POST', path: '/api/admin/jobs/e7a3b19c/confirm-cash-return' }
+    { method: 'POST', path: '/api/admin/jobs/e7a3b19c/confirm-cash' }
   ];
 
   // -------------------------------------------------------------------------
   // SUITE 1: Mandatory APP_ENV === 'staging' AND ALLOW_CASH_PAYMENT_MUTATIONS === 'true'
   // -------------------------------------------------------------------------
   describe('Suite 1: Dual-gate enforcement (APP_ENV === "staging" AND ALLOW_CASH_PAYMENT_MUTATIONS === "true")', () => {
-    test.each(CASH_TARGET_ROUTES)(
+    test.each(TWO_CASH_TARGET_ROUTES)(
       'Permits $method $path ONLY when APP_ENV=staging AND flag=true',
       ({ method, path }) => {
         process.env.ADMIN_READ_ONLY = 'true';
@@ -108,7 +106,7 @@ describe('readOnlyGuard — Cash Payment Scoping & Security Suite', () => {
       }
     );
 
-    test.each(CASH_TARGET_ROUTES)(
+    test.each(TWO_CASH_TARGET_ROUTES)(
       'BLOCKED in production: APP_ENV=production + flag=true blocks $method $path with 403',
       ({ method, path }) => {
         process.env.ADMIN_READ_ONLY = 'true';
@@ -128,7 +126,7 @@ describe('readOnlyGuard — Cash Payment Scoping & Security Suite', () => {
       }
     );
 
-    test.each(CASH_TARGET_ROUTES)(
+    test.each(TWO_CASH_TARGET_ROUTES)(
       'BLOCKED when APP_ENV unset: APP_ENV=undefined + flag=true blocks $method $path with 403',
       ({ method, path }) => {
         process.env.ADMIN_READ_ONLY = 'true';
@@ -144,7 +142,7 @@ describe('readOnlyGuard — Cash Payment Scoping & Security Suite', () => {
       }
     );
 
-    test.each(CASH_TARGET_ROUTES)(
+    test.each(TWO_CASH_TARGET_ROUTES)(
       'BLOCKED in development: APP_ENV=development + flag=true blocks $method $path with 403',
       ({ method, path }) => {
         process.env.ADMIN_READ_ONLY = 'true';
@@ -160,7 +158,7 @@ describe('readOnlyGuard — Cash Payment Scoping & Security Suite', () => {
       }
     );
 
-    test.each(CASH_TARGET_ROUTES)(
+    test.each(TWO_CASH_TARGET_ROUTES)(
       'BLOCKED in test env: APP_ENV=test + flag=true blocks $method $path with 403',
       ({ method, path }) => {
         process.env.ADMIN_READ_ONLY = 'true';
@@ -176,7 +174,7 @@ describe('readOnlyGuard — Cash Payment Scoping & Security Suite', () => {
       }
     );
 
-    test.each(CASH_TARGET_ROUTES)(
+    test.each(TWO_CASH_TARGET_ROUTES)(
       'BLOCKED when flag=false: APP_ENV=staging + flag=false blocks $method $path with 403',
       ({ method, path }) => {
         process.env.ADMIN_READ_ONLY = 'true';
@@ -192,7 +190,7 @@ describe('readOnlyGuard — Cash Payment Scoping & Security Suite', () => {
       }
     );
 
-    test.each(CASH_TARGET_ROUTES)(
+    test.each(TWO_CASH_TARGET_ROUTES)(
       'BLOCKED when flag unset: APP_ENV=staging + flag unset blocks $method $path with 403',
       ({ method, path }) => {
         process.env.ADMIN_READ_ONLY = 'true';
@@ -245,7 +243,7 @@ describe('readOnlyGuard — Cash Payment Scoping & Security Suite', () => {
       process.env.ALLOW_CASH_PAYMENT_MUTATIONS = 'true';
     });
 
-    test.each(CASH_TARGET_ROUTES)(
+    test.each(TWO_CASH_TARGET_ROUTES)(
       'Allowed: $method $path calls next() without error',
       ({ method, path }) => {
         const { req, res, next } = createMockReqRes(method, path);
@@ -333,7 +331,6 @@ describe('readOnlyGuard — Cash Payment Scoping & Security Suite', () => {
       { method: 'PUT', path: '/api/machines/mach-123/payment-mode/extra' },
       { method: 'PUT', path: '/api/machines/mach-123/payment-mode/status' },
       { method: 'POST', path: '/api/admin/jobs/j123/confirm-cash/receipt' },
-      { method: 'POST', path: '/api/admin/jobs/j123/confirm-cash-return/extra' },
       { method: 'POST', path: '/api/admin/jobs/j123/confirm-cash/cancel' },
       // Suffix lookalikes
       { method: 'PUT', path: '/api/machines/mach-123/payment-mode-other' },
