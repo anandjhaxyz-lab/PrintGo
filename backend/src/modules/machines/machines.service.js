@@ -45,8 +45,9 @@ const computeIsOnline = (machine, now = new Date()) => {
   return diffMs >= 0 && diffMs <= ONLINE_HEARTBEAT_WINDOW_MS;
 };
 
-const getMachines = async (user) => {
+const getMachines = async (user, includeArchived = false) => {
   const where = {};
+  if (!(includeArchived && user?.role === 'SUPERADMIN')) where.archivedAt = null;
   if (user && user.role !== 'SUPERADMIN') {
     where.companyId = user.companyId;
   }
@@ -209,9 +210,80 @@ const updateMachineStatus = async (id, status, io, user) => {
   };
 };
 
+const archiveMachine = async (id, reason, user) => {
+  const cleanReason = typeof reason === 'string' ? reason.trim() : '';
+  if (cleanReason.length < 10) throw new AppError('Archive reason must contain at least 10 characters.', 400);
+
+  const archived = await prisma.$transaction(async tx => {
+    // Lock the parent row so concurrent child inserts/updates cannot race the dependency check.
+    const locked = await tx.$queryRawUnsafe('SELECT "id" FROM "Machine" WHERE "id" = $1 FOR UPDATE', id);
+    if (!locked.length) throw new AppError('Machine not found', 404);
+
+    const machine = await tx.machine.findUnique({
+      where: { id },
+      include: {
+        printerDevices: true,
+        printerQrs: true,
+        subscriptions: true,
+        printJobs: { where: { status: { in: ['PENDING_PAYMENT', 'WAITING', 'PRINTING'] } }, take: 1 },
+        sessions: { where: { status: { in: ['WAITING_FOR_MOBILE', 'CONNECTED'] } }, take: 1 }
+      }
+    });
+    if (machine.archivedAt) throw new AppError('Machine is already archived', 409);
+    if (machine.status === 'ACTIVE') throw new AppError('Suspend or deactivate the Machine before archiving it.', 409);
+
+    const heartbeatAgeMs = machine.lastOnline ? Date.now() - new Date(machine.lastOnline).getTime() : null;
+    if (heartbeatAgeMs !== null && (heartbeatAgeMs < 0 || heartbeatAgeMs <= ONLINE_HEARTBEAT_WINDOW_MS)) {
+      throw new AppError('Machine Agent has a recent or invalid heartbeat. Archive is blocked until it is safely offline.', 409);
+    }
+
+    const activeQr = machine.printerQrs.some(qr => qr.status === 'ACTIVE');
+    const activeDevice = machine.printerDevices.some(device => device.status === 'ACTIVE');
+    const activeSubscription = machine.subscriptions.some(subscription => subscription.status === 'ACTIVE');
+    if (activeQr || activeDevice || activeSubscription || machine.printJobs.length || machine.sessions.length) {
+      throw new AppError('Archive blocked: active QR, printer, subscription, print job, or customer session is linked. Resolve these dependencies first.', 409);
+    }
+
+    const result = await tx.machine.update({
+      where: { id },
+      data: { archivedAt: new Date(), archivedBy: user.id, archiveReason: cleanReason }
+    });
+    await tx.auditLog.create({
+      data: {
+        entity: 'Machine', entityId: id, action: 'ARCHIVE',
+        performedBy: user.id,
+        changes: JSON.stringify({ archivedAt: result.archivedAt, reason: cleanReason })
+      }
+    });
+    return result;
+  }, { isolationLevel: 'Serializable' });
+  return withoutMachineKey(archived);
+};
+
+const restoreMachine = async (id, user) => {
+  const machine = await prisma.machine.findUnique({ where: { id } });
+  if (!machine) throw new AppError('Machine not found', 404);
+  if (!machine.archivedAt) throw new AppError('Machine is not archived', 409);
+  const restored = await prisma.$transaction(async tx => {
+    const result = await tx.machine.update({
+      where: { id },
+      data: { archivedAt: null, archivedBy: null, archiveReason: null }
+    });
+    await tx.auditLog.create({
+      data: {
+        entity: 'Machine', entityId: id, action: 'RESTORE',
+        performedBy: user.id,
+        changes: JSON.stringify({ restoredAt: new Date().toISOString() })
+      }
+    });
+    return result;
+  });
+  return withoutMachineKey(restored);
+};
+
 const getMachinesByCompany = async (companyId) => {
   const machines = await prisma.machine.findMany({
-    where: { companyId },
+    where: { companyId, archivedAt: null },
     include: {
       company: true,
       printerStatuses: { take: 1, orderBy: { timestamp: 'desc' } },
@@ -796,6 +868,8 @@ module.exports = {
   ONLINE_HEARTBEAT_WINDOW_MS,
   computeIsOnline,
   getMachines,
+  archiveMachine,
+  restoreMachine,
   getMachineById,
   createMachine,
   updateMachineStatus,

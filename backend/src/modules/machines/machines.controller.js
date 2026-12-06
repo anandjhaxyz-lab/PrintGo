@@ -4,7 +4,7 @@ const { DEFAULT_PAYMENT_MODE } = require('../../constants/paymentModes');
 
 const getMachines = async (req, res, next) => {
   try {
-    const machines = await machinesService.getMachines(req.user);
+    const machines = await machinesService.getMachines(req.user, req.query.includeArchived === 'true');
     res.json({ success: true, machines });
   } catch (error) {
     next(error);
@@ -28,6 +28,20 @@ const updateMachine = async (req, res, next) => {
   } catch (error) {
     next(error);
   }
+};
+
+const archiveMachine = async (req, res, next) => {
+  try {
+    const machine = await machinesService.archiveMachine(req.params.id, req.body?.reason, req.user);
+    res.json({ success: true, machine });
+  } catch (error) { next(error); }
+};
+
+const restoreMachine = async (req, res, next) => {
+  try {
+    const machine = await machinesService.restoreMachine(req.params.id, req.user);
+    res.json({ success: true, machine });
+  } catch (error) { next(error); }
 };
 
 const getMyMachines = async (req, res, next) => {
@@ -181,6 +195,8 @@ module.exports = {
   getMachines,
   createMachine,
   updateMachine,
+  archiveMachine,
+  restoreMachine,
   getMyMachines,
   getAgentVersion,
   getPublicKey,

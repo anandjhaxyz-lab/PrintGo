@@ -71,6 +71,9 @@ model Machine {
   name            String         @default("Kiosk")
   location        String?
   status String @default("INACTIVE")
+  archivedAt DateTime?
+  archivedBy String?
+  archiveReason String?
   healthStatus    String         @default("UNKNOWN") // ONLINE, OFFLINE, PAPER_OUT, ERROR
   printerModel    String?
   connectionType  String?
@@ -117,6 +120,7 @@ model Machine {
 
   @@index([companyId])
   @@index([status])
+  @@index([archivedAt])
   @@index([adSuppressionMode, adSuppressionUntil])
   @@index([activeInstallationId])
 }
