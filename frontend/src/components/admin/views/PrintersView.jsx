@@ -35,6 +35,7 @@ import {
   PrinterQrLedgerModal
 } from './PrinterQrModals';
 import { PrinterAdSuppressionModal } from './PrinterAdSuppressionModal';
+import { MachineArchivePanel } from './MachineArchivePanel';
 import { PrinterFleetApprovalPanel } from './PrinterFleetApprovalPanel';
 
 import {
@@ -350,6 +351,7 @@ export const PrintersView = ({
 
   return (
     <div>
+      <MachineArchivePanel currentUser={currentUser} />
       <PrinterFleetApprovalPanel
         currentUser={currentUser}
         printerDeviceStatuses={printerDeviceStatuses}

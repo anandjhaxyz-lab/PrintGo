@@ -53,6 +53,9 @@ const protectMachine = async (req, res, next) => {
     if (!machine) {
       return next(new AppError('Authentication error: Invalid machine key', 401));
     }
+    if (machine.archivedAt) {
+      return next(new AppError('Authentication error: Machine is archived', 401));
+    }
     if (machine.status === 'SUSPENDED') {
       return next(new AppError('Authentication error: Machine is suspended', 401));
     }

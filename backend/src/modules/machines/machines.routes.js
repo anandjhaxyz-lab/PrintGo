@@ -9,6 +9,8 @@ const { createMachineSchema, updateMachineSchema } = require('../../utils/schema
 router.get('/', protect, restrictTo('SUPERADMIN'), machinesController.getMachines);
 router.post('/', protect, restrictTo('SUPERADMIN'), readOnlyGuard, validate(createMachineSchema), machinesController.createMachine);
 router.put('/:id', protect, restrictTo('SUPERADMIN'), readOnlyGuard, validate(updateMachineSchema), machinesController.updateMachine);
+router.post('/:id/archive', protect, restrictTo('SUPERADMIN'), readOnlyGuard, machinesController.archiveMachine);
+router.post('/:id/restore', protect, restrictTo('SUPERADMIN'), readOnlyGuard, machinesController.restoreMachine);
 
 router.get('/my-machines', protect, restrictTo('FRANCHISEE', 'STAFF'), machinesController.getMyMachines);
 router.get('/agent-version', protectMachine, machinesController.getAgentVersion); // Protected OTA updater endpoint
