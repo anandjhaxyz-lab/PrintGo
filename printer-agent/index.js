@@ -373,7 +373,8 @@ socket.on('machine_suspended', (data) => {
   process.exit(1);
 });
 
-socket.on('disconnect', () => {
+socket.on('disconnect', (reason) => {
+  console.warn(`[SOCKET] Disconnected (reason=${reason || 'unknown'}, wasConnected=${socket.active ? 'yes' : 'no'}).`);
   fleetProtocolAccepted = false;
   disposeCurrentFleetManager();
   fleetManager = null;
@@ -387,7 +388,8 @@ socket.on('disconnect', () => {
 });
 
 socket.on('connect_error', (err) => {
-  console.error(`🔌 Connection Error: ${err.message}`);
+  // Avoid logging handshake auth, headers, or arbitrary error objects.
+  console.error(`[SOCKET] Connection error (message=${err?.message || 'unknown'}, type=${err?.type || 'unknown'}).`);
 });
 
 socket.on('ack_job_completed', ({ jobId }) => {
