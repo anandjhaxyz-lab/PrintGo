@@ -18,6 +18,7 @@ on:
       - fix/ci-trigger-pr19-safety-followup
       - fix/staging-agent-handshake-compat
       - fix/staging-legacy-qr-revoke-guard
+      - fix/staging-agent-diagnostics-reconciled
   pull_request:
     branches:
       - main
