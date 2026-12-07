@@ -715,8 +715,9 @@ const setupSockets = (io) => {
       }
     });
 
-    socket.on('disconnect', async () => {
-      logger.info(`User disconnected: ${socket.id} (Type: ${socket.userType})`);
+    socket.on('disconnect', async (reason) => {
+      // Diagnostic only: record Socket.IO's close reason without logging credentials or payloads.
+      logger.info(`User disconnected: ${socket.id} (Type: ${socket.userType}, Machine: ${socket.machineId || 'none'}, Reason: ${reason || 'unknown'})`);
       if (socket.userType === 'printer' && socket.machineId) {
         try {
           const machine = await prisma.machine.findUnique({ where: { id: socket.machineId } });

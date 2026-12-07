@@ -381,4 +381,37 @@ describe('Socket.IO Tenant Isolation & Global Admin Room Boundary', () => {
     }
   });
 
+
+  test('logs Socket.IO disconnect reason for diagnostics without logging payloads', () => {
+    const logger = require('../src/utils/logger');
+    const infoSpy = jest.spyOn(logger, 'info').mockImplementation(() => {});
+    let disconnectHandler = null;
+    const sessionSocket = {
+      id: 'socket-session-disconnect',
+      userType: 'session',
+      machineId: 'machine-diagnostic',
+      sessionId: 'session-diagnostic',
+      join: jest.fn(),
+      on: jest.fn((event, handler) => {
+        if (event === 'disconnect') disconnectHandler = handler;
+      }),
+      emit: jest.fn()
+    };
+
+    try {
+      connectionHandler(sessionSocket);
+      expect(disconnectHandler).toBeDefined();
+      disconnectHandler('transport close');
+
+      expect(infoSpy).toHaveBeenCalledWith(
+        expect.stringContaining('Reason: transport close')
+      );
+      expect(infoSpy).toHaveBeenCalledWith(
+        expect.stringContaining('Machine: machine-diagnostic')
+      );
+    } finally {
+      infoSpy.mockRestore();
+    }
+  });
+
 });
