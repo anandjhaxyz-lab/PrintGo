@@ -627,9 +627,31 @@ describe('SpoolerMonitor', () => {
       expect(mockSocket.emit).toHaveBeenCalledWith('print_physical_ambiguous', expect.objectContaining({
         jobId,
         wasSeenInQueue: false,
-        reason: 'Job was never observed in queue within timeout window'
+        reason: 'Spooler timeout; no exact PrintService completion evidence'
       }));
       expect(mockSocket.emit).not.toHaveBeenCalledWith('print_physical_success', expect.any(Object));
+    });
+
+    it('accepts Event 307 only for exact document and printer after spooler timeout', () => {
+      const jobId = 'job-event-307';
+      mockExecFile.mockImplementation((cmd, args, a3, a4) => {
+        const callback = typeof a3 === 'function' ? a3 : a4;
+        const script = args.join(' ');
+        if (script.includes('Get-WinEvent')) {
+          callback(null, JSON.stringify({ DocumentName: 'temp.pdf', PrinterName: 'TestPrinter' }));
+        } else {
+          callback(null, '');
+        }
+      });
+
+      monitor.startPollingJob(jobId, 'C:\\jobs\\temp.pdf', mockSocket);
+      jest.advanceTimersByTime(122000);
+
+      expect(mockSocket.emit).toHaveBeenCalledWith('print_physical_success', expect.objectContaining({
+        jobId,
+        completionEvidence: 'windows_printservice_event_307'
+      }));
+      expect(mockSocket.emit).not.toHaveBeenCalledWith('print_physical_ambiguous', expect.any(Object));
     });
 
     it('should emit physical error if spooler reports PaperJam', () => {
