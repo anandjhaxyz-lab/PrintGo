@@ -1,6 +1,8 @@
 const os = require('os');
 const fs = require('fs');
+const path = require('path');
 const { evaluatePrinterReadiness } = require('./printerStatusMapping');
+const { hasMatchingPrintCompletionEvent, buildPrintCompletionEventQueryCommand } = require('./printCompletionEvent');
 
 function encodePowerShellValue(value) {
   return Buffer.from(String(value), 'utf16le').toString('base64');
@@ -288,6 +290,7 @@ class SpoolerMonitor {
     }
 
     console.log(`👀 Monitoring spooler queue for Job ${jobId}...`);
+    const monitoringStartedAt = new Date();
     let checkAttempts = 0;
     let wasSeenInQueue = false; 
     let isPollingExecution = false;
@@ -300,25 +303,28 @@ class SpoolerMonitor {
       checkAttempts++;
       if (checkAttempts > maxAttempts) {
         clearInterval(pollSpooler);
-        console.error(`⚠️ Spooler monitoring timed out for Job ${jobId}.`);
-        if (wasSeenInQueue) {
-          // It was seen in queue and never reported error, but didn't clear within 2m
-          socket.emit('print_physical_ambiguous', { 
-            jobId, 
-            reason: 'Spooler Monitoring Timeout while in queue',
-            wasSeenInQueue: true,
-            ...eventBinding 
+        console.error('Spooler monitoring timed out for Job ' + jobId + '.');
+        const emitAmbiguous = (reason) => {
+          socket.emit('print_physical_ambiguous', { jobId, reason, wasSeenInQueue, ...eventBinding });
+          if (fs.existsSync(localFilePath)) fs.unlinkSync(localFilePath);
+        };
+        // Event 307 is accepted only when exact document basename and printer queue match.
+        if (this.isWin) {
+          const expectedDocumentName = path.basename(localFilePath);
+          const eventQueryStart = new Date(monitoringStartedAt.getTime() - 5000);
+          this.execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', buildPrintCompletionEventQueryCommand(eventQueryStart)], { timeout: 10000, maxBuffer: 1024 * 1024, windowsHide: true }, (eventError, eventStdout) => {
+            if (eventError) return emitAmbiguous('Spooler timeout; PrintService completion evidence unavailable');
+            let events = [];
+            try { const raw = (eventStdout || '').trim(); events = raw ? JSON.parse(raw) : []; }
+            catch (_) { return emitAmbiguous('Spooler timeout; PrintService completion evidence malformed'); }
+            if (!hasMatchingPrintCompletionEvent(events, this.printerName, expectedDocumentName)) return emitAmbiguous('Spooler timeout; no exact PrintService completion evidence');
+            if (this.journal) this.journal.recordCompleted(jobId, { completionEvidence: 'windows_printservice_event_307', documentName: expectedDocumentName, printerName: this.printerName, ...eventBinding });
+            socket.emit('print_physical_success', { jobId, completionEvidence: 'windows_printservice_event_307', ...eventBinding });
+            if (fs.existsSync(localFilePath)) fs.unlinkSync(localFilePath);
           });
         } else {
-          // Never seen in queue and timed out
-          socket.emit('print_physical_ambiguous', { 
-            jobId, 
-            reason: 'Job was never observed in queue within timeout window',
-            wasSeenInQueue: false,
-            ...eventBinding 
-          });
+          emitAmbiguous(wasSeenInQueue ? 'Spooler Monitoring Timeout while in queue' : 'Job was never observed in queue within timeout window');
         }
-        if (fs.existsSync(localFilePath)) fs.unlinkSync(localFilePath);
         return;
       }
 
