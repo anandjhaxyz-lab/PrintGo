@@ -373,7 +373,8 @@ socket.on('machine_suspended', (data) => {
   process.exit(1);
 });
 
-socket.on('disconnect', () => {
+socket.on('disconnect', (reason) => {
+  console.warn(`[SOCKET] Disconnected (reason=${reason || 'unknown'}, reconnectEnabled=${socket.active ? 'yes' : 'no'}).`);
   fleetProtocolAccepted = false;
   disposeCurrentFleetManager();
   fleetManager = null;
@@ -387,7 +388,8 @@ socket.on('disconnect', () => {
 });
 
 socket.on('connect_error', (err) => {
-  console.error(`🔌 Connection Error: ${err.message}`);
+  // Log only the Socket.IO error type; message/description may contain server or transport details.
+  console.error(`[SOCKET] Connection error (type=${err?.type || 'unknown'}).`);
 });
 
 socket.on('ack_job_completed', ({ jobId }) => {

@@ -34,6 +34,7 @@ on:
       - fix/multi-printer-release-review-blockers
       - fix/staging-agent-handshake-compat
       - fix/p1-production-blockers
+      - fix/production-agent-socket-diagnostics
 
 jobs:
   # =========================================================================
