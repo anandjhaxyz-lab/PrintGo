@@ -4,7 +4,7 @@ const path = require('path');
 
 function normalizeDocumentName(value) {
   if (typeof value !== 'string' || !value.trim()) return null;
-  return path.basename(value.trim()).toLowerCase();
+  return value.trim().split(/[\\\\/]/).pop().toLowerCase();
 }
 
 function hasMatchingPrintCompletionEvent(events, printerName, expectedDocumentName) {
