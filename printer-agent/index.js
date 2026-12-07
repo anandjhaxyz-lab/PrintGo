@@ -191,10 +191,14 @@ const requestLatestPrinterRegistry = () => {
     promise,
     resolve: resolvePromise,
     reject: rejectPromise,
-    timeoutId: null
+    timeoutId: null,
+    startedAt: Date.now()
   };
   pendingRegistryRefresh = pending;
+  console.info('[REGISTRY] Refresh requested (timeoutMs=15000).');
   pending.timeoutId = setTimeout(() => {
+    const elapsedMs = Date.now() - pending.startedAt;
+    console.warn(`[REGISTRY] Refresh timed out (elapsedMs=${elapsedMs}, timeoutMs=15000).`);
     settleRegistryRefresh(requestId, false, {
       code: 'REGISTRY_REFRESH_TIMEOUT',
       message: 'The backend did not complete a fresh PrinterDevice registry sync within 15 seconds.'
@@ -266,6 +270,13 @@ socket.on('printer_agent_hello_ack', (ack) => {
 
 socket.on('printer_device_registry', async (payload) => {
   const requestId = typeof payload?.requestId === 'string' ? payload.requestId : null;
+  const matchingPending = requestId && pendingRegistryRefresh?.requestId === requestId
+    ? pendingRegistryRefresh
+    : null;
+  const registryRequestStartedAt = matchingPending?.startedAt ?? null;
+  const responseElapsedMs = registryRequestStartedAt === null ? null : Date.now() - registryRequestStartedAt;
+  const responseDeviceCount = Array.isArray(payload?.devices) ? payload.devices.length : 'invalid';
+  console.info(`[REGISTRY] Response received (matchedRequest=${Boolean(matchingPending)}, elapsedMs=${responseElapsedMs ?? 'n/a'}, deviceCount=${responseDeviceCount}).`);
   if (!fleetProtocolAccepted) {
     console.warn('⚠️ Ignoring PrinterDevice registry because multi-printer capability was not negotiated.');
     if (requestId) settleRegistryRefresh(requestId, false, { code: 'AGENT_PROTOCOL_NOT_NEGOTIATED' });
@@ -324,7 +335,9 @@ socket.on('printer_device_registry', async (payload) => {
     }
 
     const approvedCount = fleet.filter((device) => device.canPrint).length;
+    const syncElapsedMs = registryRequestStartedAt === null ? null : Date.now() - registryRequestStartedAt;
     console.log(`🖨️ Printer fleet synchronized: ${discoveredPrinters.length} Windows queue(s) discovered; ${approvedCount} approved device(s) have independent monitors.`);
+    console.info(`[REGISTRY] Sync completed (elapsedMs=${syncElapsedMs ?? 'n/a'}, registryDeviceCount=${devices.length}, discoveredQueueCount=${discoveredPrinters.length}, approvedDeviceCount=${approvedCount}).`);
 
     if (requestId) {
       settleRegistryRefresh(requestId, true, {
@@ -339,7 +352,9 @@ socket.on('printer_device_registry', async (payload) => {
       disposeCurrentFleetManager();
       fleetManager = null;
     }
+    const syncElapsedMs = registryRequestStartedAt === null ? null : Date.now() - registryRequestStartedAt;
     console.error(`❌ Multi-printer registry synchronization failed: ${error.message}`);
+    console.warn(`[REGISTRY] Sync failed (elapsedMs=${syncElapsedMs ?? 'n/a'}, errorType=${error?.name || 'unknown'}).`);
     if (requestId) {
       settleRegistryRefresh(requestId, false, {
         code: 'REGISTRY_SYNC_FAILED',
@@ -350,6 +365,11 @@ socket.on('printer_device_registry', async (payload) => {
 });
 
 socket.on('printer_device_registry_error', (payload) => {
+  const matchingPending = payload?.requestId && pendingRegistryRefresh?.requestId === payload.requestId
+    ? pendingRegistryRefresh
+    : null;
+  const elapsedMs = matchingPending ? Date.now() - matchingPending.startedAt : null;
+  console.warn(`[REGISTRY] Backend returned registry error (elapsedMs=${elapsedMs ?? 'n/a'}, code=${payload?.code || 'unknown'}).`);
   console.warn(`⚠️ PrinterDevice registry unavailable: ${payload?.message || payload?.code || 'unknown error'}`);
   if (payload?.requestId) {
     settleRegistryRefresh(payload.requestId, false, {
