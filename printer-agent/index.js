@@ -184,13 +184,17 @@ const requestLatestPrinterRegistry = () => {
 
   const pending = {
     requestId,
+    startedAt: Date.now(),
     promise,
     resolve: resolvePromise,
     reject: rejectPromise,
     timeoutId: null
   };
   pendingRegistryRefresh = pending;
+  console.info(`[REGISTRY] Refresh requested (requestId=${requestId}, timeoutMs=15000).`);
   pending.timeoutId = setTimeout(() => {
+    const elapsedMs = Date.now() - pending.startedAt;
+    console.warn(`[REGISTRY] Refresh timed out (requestId=${requestId}, elapsedMs=${elapsedMs}).`);
     settleRegistryRefresh(requestId, false, {
       code: 'REGISTRY_REFRESH_TIMEOUT',
       message: 'The backend did not complete a fresh PrinterDevice registry sync within 15 seconds.'
@@ -323,6 +327,10 @@ socket.on('printer_device_registry', async (payload) => {
     console.log(`🖨️ Printer fleet synchronized: ${discoveredPrinters.length} Windows queue(s) discovered; ${approvedCount} approved device(s) have independent monitors.`);
 
     if (requestId) {
+      const elapsedMs = pendingRegistryRefresh?.requestId === requestId
+        ? Date.now() - pendingRegistryRefresh.startedAt
+        : null;
+      console.info(`[REGISTRY] Refresh succeeded (requestId=${requestId}, deviceCount=${devices.length}, approvedCount=${approvedCount}, elapsedMs=${elapsedMs ?? 'unknown'}).`);
       settleRegistryRefresh(requestId, true, {
         machineId: registeredMachineId,
         deviceCount: devices.length,
@@ -337,6 +345,10 @@ socket.on('printer_device_registry', async (payload) => {
     }
     console.error(`❌ Multi-printer registry synchronization failed: ${error.message}`);
     if (requestId) {
+      const elapsedMs = pendingRegistryRefresh?.requestId === requestId
+        ? Date.now() - pendingRegistryRefresh.startedAt
+        : null;
+      console.warn(`[REGISTRY] Refresh failed (requestId=${requestId}, elapsedMs=${elapsedMs ?? 'unknown'}, error=${error.message}).`);
       settleRegistryRefresh(requestId, false, {
         code: 'REGISTRY_SYNC_FAILED',
         message: error.message
@@ -369,7 +381,8 @@ socket.on('machine_suspended', (data) => {
   process.exit(1);
 });
 
-socket.on('disconnect', () => {
+socket.on('disconnect', (reason) => {
+  console.warn(`[SOCKET] Disconnected (reason=${reason || 'unknown'}, wasConnected=${socket.active ? 'yes' : 'no'}).`);
   fleetProtocolAccepted = false;
   disposeCurrentFleetManager();
   fleetManager = null;
@@ -383,7 +396,8 @@ socket.on('disconnect', () => {
 });
 
 socket.on('connect_error', (err) => {
-  console.error(`🔌 Connection Error: ${err.message}`);
+  // Do not log handshake auth, request headers, or arbitrary error objects.
+  console.error(`[SOCKET] Connection error (message=${err?.message || 'unknown'}, type=${err?.type || 'unknown'}).`);
 });
 
 socket.on('ack_job_completed', ({ jobId }) => {
