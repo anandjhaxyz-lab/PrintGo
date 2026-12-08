@@ -6,6 +6,7 @@ on:
       - main
       - master
       - develop
+      - fix/p1-production-blockers
       - feature/printgo-production-readiness
       - work/printgo-selective-ads-20261117
       - feat/multi-printer-agent-fleet
