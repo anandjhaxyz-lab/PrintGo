@@ -21,6 +21,10 @@
  * 16. Public pre-scan endpoint exposes zero secrets, internal DB IDs, or keys
  * 17. Tampered or expired JWT token is rejected
  * 18. Full customer flow end-to-end integration (Scan QR -> Session -> Upload -> Configure -> Pay -> Track)
+ * 19. Device-specific QR remains bound to its exact PrinterDevice through Session and PrintJob
+ * 20. Device QR rotation preserves the original PrinterDevice and Machine mapping
+ * 21. Historical placeholder-bound Machine QR remains Machine-scoped
+ * 22. Device QR generation and resolution fail closed while multi-printer dispatch is disabled
  *
  * MANDATORY SAFETY ENFORCEMENT:
  * Strictly bound to printgo_disposable_target on port 5433.
@@ -31,6 +35,17 @@ const fs = require('fs');
 const os = require('os');
 const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
+
+// Install a test-local authorization stub in Node's module cache before the
+// payments controller is loaded. All other guard functions remain real.
+const demoPaymentGuardPath = require.resolve('../src/utils/demoPaymentGuard');
+const actualDemoPaymentGuard = require(demoPaymentGuardPath);
+require.cache[demoPaymentGuardPath].exports = {
+  ...actualDemoPaymentGuard,
+  isDemoPaymentPermitted: () => true
+};
+
+
 
 // Load database credentials strictly for disposable target
 const credsPath = path.resolve(__dirname, '../../.pg_credentials.local');
@@ -102,6 +117,182 @@ const jobsController = require('../src/modules/jobs/jobs.controller');
 const jobsService = require('../src/modules/jobs/jobs.service');
 const paymentsController = require('../src/modules/payments/payments.controller');
 const queueService = require('../src/services/queueService');
+const { resetAllDemoRateLimits } = require('../src/utils/demoPaymentGuard');
+
+/**
+ * Isolates only the demo access-code fixture. Deployment authorization is
+ * mocked at the test-module boundary above; no Render/staging identity is forged.
+ */
+async function withDemoPaymentTestAccessCode(fn) {
+  const existed = Object.prototype.hasOwnProperty.call(process.env, 'DEMO_PAYMENT_ACCESS_CODE');
+  const previous = process.env.DEMO_PAYMENT_ACCESS_CODE;
+  try {
+    process.env.DEMO_PAYMENT_ACCESS_CODE = 'phase4_test_access_code_2026';
+    resetAllDemoRateLimits();
+    return await fn();
+  } finally {
+    if (existed) process.env.DEMO_PAYMENT_ACCESS_CODE = previous;
+    else delete process.env.DEMO_PAYMENT_ACCESS_CODE;
+    resetAllDemoRateLimits();
+  }
+}
+
+/**
+ * Snapshots ENABLE_MULTI_PRINTER_DISPATCH, sets or deletes it for fn(),
+ * and restores the original state in finally.
+ */
+async function withMultiPrinterDispatchEnv(value, fn) {
+  const existed = Object.prototype.hasOwnProperty.call(process.env, 'ENABLE_MULTI_PRINTER_DISPATCH');
+  const previous = process.env.ENABLE_MULTI_PRINTER_DISPATCH;
+
+  try {
+    if (value === undefined) {
+      delete process.env.ENABLE_MULTI_PRINTER_DISPATCH;
+    } else {
+      process.env.ENABLE_MULTI_PRINTER_DISPATCH = value;
+    }
+    return await fn();
+  } finally {
+    if (existed) {
+      process.env.ENABLE_MULTI_PRINTER_DISPATCH = previous;
+    } else {
+      delete process.env.ENABLE_MULTI_PRINTER_DISPATCH;
+    }
+  }
+}
+
+/**
+ * Failure-safe, run-scoped cleanup in strict Prisma FK dependency order.
+ * Fails closed if Redis/BullMQ queue/worker activity cannot be ruled out.
+ */
+async function cleanupPhase4Fixtures(tracker) {
+  const queueHealth = typeof queueService.getQueueHealth === 'function'
+    ? queueService.getQueueHealth()
+    : { configured: true, redisReady: true, workerReady: true, ready: true };
+
+  if (
+    process.env.REDIS_URL ||
+    queueHealth.configured ||
+    queueHealth.redisReady ||
+    queueHealth.workerReady ||
+    queueHealth.ready
+  ) {
+    throw new Error(
+      'FAIL-CLOSED CLEANUP ABORTED: Redis/BullMQ queue or worker is active or cannot be positively ruled out; skipping cleanup to prevent async race.'
+    );
+  }
+
+  const companyIds = Array.from(tracker.companyIds);
+  const machineIds = Array.from(tracker.machineIds);
+  const trackedJobIds = Array.from(tracker.jobIds);
+  const docIds = new Set(tracker.documentIds);
+  const paymentIds = new Set(tracker.paymentIds);
+  const sessionCodes = new Set(tracker.sessionCodes);
+  const qrIds = new Set(tracker.printerQrIds);
+
+  if (
+    companyIds.length === 0 &&
+    machineIds.length === 0 &&
+    trackedJobIds.length === 0 &&
+    docIds.size === 0 &&
+    paymentIds.size === 0 &&
+    sessionCodes.size === 0 &&
+    qrIds.size === 0
+  ) {
+    return;
+  }
+
+  // DB-assisted lookup for any PrintJobs/Documents/Payments/Invoices created before a mid-test failure
+  const jobWhereClauses = [];
+  if (machineIds.length > 0) jobWhereClauses.push({ machineId: { in: machineIds } });
+  if (trackedJobIds.length > 0) jobWhereClauses.push({ id: { in: trackedJobIds } });
+
+  const jobIdsSet = new Set(trackedJobIds);
+  if (jobWhereClauses.length > 0) {
+    const linkedJobs = await prisma.printJob.findMany({
+      where: { OR: jobWhereClauses },
+      select: { id: true, documentId: true, paymentId: true }
+    });
+    for (const j of linkedJobs) {
+      jobIdsSet.add(j.id);
+      if (j.documentId) docIds.add(j.documentId);
+      if (j.paymentId) paymentIds.add(j.paymentId);
+    }
+  }
+
+  const jobIds = Array.from(jobIdsSet);
+  const allDocIds = Array.from(docIds);
+  const allPaymentIds = Array.from(paymentIds);
+
+  let invoiceIds = [];
+  if (jobIds.length > 0 || allPaymentIds.length > 0) {
+    const invOr = [];
+    if (jobIds.length > 0) invOr.push({ printJobId: { in: jobIds } });
+    if (allPaymentIds.length > 0) invOr.push({ paymentId: { in: allPaymentIds } });
+    const invoices = await prisma.invoice.findMany({
+      where: { OR: invOr },
+      select: { id: true }
+    });
+    invoiceIds = invoices.map((inv) => inv.id);
+  }
+
+  // 1. CreditNote -> Invoice (Restrict on PrintJob)
+  if (invoiceIds.length > 0) {
+    await prisma.creditNote.deleteMany({ where: { invoiceId: { in: invoiceIds } } });
+    await prisma.invoice.deleteMany({ where: { id: { in: invoiceIds } } });
+  }
+
+  // 2. ReconciliationRecord (references PrintJob/Payment)
+  if (jobIds.length > 0 || allPaymentIds.length > 0) {
+    const recOr = [];
+    if (jobIds.length > 0) recOr.push({ printJobId: { in: jobIds } });
+    if (allPaymentIds.length > 0) recOr.push({ paymentId: { in: allPaymentIds } });
+    await prisma.reconciliationRecord.deleteMany({ where: { OR: recOr } });
+  }
+
+  // 3. PrintHistory -> PrintJob -> Document (PrintJob.document is onDelete: Restrict)
+  if (jobIds.length > 0) {
+    await prisma.printHistory.deleteMany({ where: { printJobId: { in: jobIds } } });
+    await prisma.printJob.deleteMany({ where: { id: { in: jobIds } } });
+  }
+  if (allDocIds.length > 0) {
+    await prisma.document.deleteMany({ where: { id: { in: allDocIds } } });
+  }
+
+  // 4. Transaction & Refund -> Payment
+  if (allPaymentIds.length > 0) {
+    await prisma.transaction.deleteMany({ where: { paymentId: { in: allPaymentIds } } });
+    await prisma.refund.deleteMany({ where: { paymentId: { in: allPaymentIds } } });
+    await prisma.payment.deleteMany({ where: { id: { in: allPaymentIds } } });
+  }
+
+  // 5. Session (scoped to run's machines or tracked codes)
+  const sessOr = [];
+  if (machineIds.length > 0) sessOr.push({ machineId: { in: machineIds } });
+  if (sessionCodes.size > 0) sessOr.push({ code: { in: Array.from(sessionCodes) } });
+  if (sessOr.length > 0) {
+    await prisma.session.deleteMany({ where: { OR: sessOr } });
+  }
+
+  // 6. PrinterQr (scoped to run's machines or tracked QR IDs)
+  const qrOr = [];
+  if (machineIds.length > 0) qrOr.push({ machineId: { in: machineIds } });
+  if (qrIds.size > 0) qrOr.push({ id: { in: Array.from(qrIds) } });
+  if (qrOr.length > 0) {
+    await prisma.printerQr.deleteMany({ where: { OR: qrOr } });
+  }
+
+  // 7. Machine children & ActivityLog -> Machine -> Company
+  if (machineIds.length > 0) {
+    await prisma.printerStatus.deleteMany({ where: { machineId: { in: machineIds } } });
+    await prisma.printerDevice.deleteMany({ where: { machineId: { in: machineIds } } });
+    await prisma.activityLog.deleteMany({ where: { machineId: { in: machineIds } } });
+    await prisma.machine.deleteMany({ where: { id: { in: machineIds } } });
+  }
+  if (companyIds.length > 0) {
+    await prisma.company.deleteMany({ where: { id: { in: companyIds } } });
+  }
+}
 
 let passed = 0;
 let failed = 0;
@@ -201,85 +392,101 @@ async function runTestSuite() {
   }
   console.log('Pre-flight Safety Check PASSED: Strictly isolated to printgo_disposable_target.\n');
 
-  // Setup Test Fixtures
-  const company = await prisma.company.upsert({
-    where: { contactEmail: 'phase4_shop@test.com' },
-    update: {},
-    create: { name: 'Phase 4 Test Printing Co', contactEmail: 'phase4_shop@test.com' }
-  });
+  const runId = crypto.randomBytes(4).toString('hex');
+  const tracker = {
+    companyIds: new Set(),
+    machineIds: new Set(),
+    jobIds: new Set(),
+    documentIds: new Set(),
+    paymentIds: new Set(),
+    sessionCodes: new Set(),
+    printerQrIds: new Set()
+  };
 
-  const machineA = await prisma.machine.upsert({
-    where: { machineKey: 'PHASE4-PRINTER-A-KEY' },
-    update: { status: 'ACTIVE', lastOnline: new Date() },
-    create: {
-      name: 'Counter Desk Printer A',
-      machineKey: 'PHASE4-PRINTER-A-KEY',
-      printerModel: 'EPSON L6460 Series',
-      location: 'Main Counter A',
-      status: 'ACTIVE',
-      lastOnline: new Date(),
-      companyId: company.id
-    }
-  });
+  try {
+    // Setup Test Fixtures (run-scoped unique fields)
+    const company = await prisma.company.upsert({
+      where: { contactEmail: `phase4_shop_${runId}@test.com` },
+      update: {},
+      create: { name: `Phase 4 Test Printing Co (${runId})`, contactEmail: `phase4_shop_${runId}@test.com` }
+    });
+    tracker.companyIds.add(company.id);
 
-  await prisma.printerStatus.deleteMany({ where: { machineId: machineA.id } });
-  await prisma.printerStatus.create({
-    data: {
-      machineId: machineA.id,
-      isOnline: true,
-      paperStatus: 'OK',
-      tonerStatus: 'OK',
-      jamStatus: false,
-      timestamp: new Date()
-    }
-  });
+    const machineA = await prisma.machine.upsert({
+      where: { machineKey: `PHASE4-PRINTER-A-${runId}` },
+      update: { status: 'ACTIVE', lastOnline: new Date() },
+      create: {
+        name: 'Counter Desk Printer A',
+        machineKey: `PHASE4-PRINTER-A-${runId}`,
+        printerModel: 'EPSON L6460 Series',
+        location: 'Main Counter A',
+        status: 'ACTIVE',
+        lastOnline: new Date(),
+        companyId: company.id
+      }
+    });
+    tracker.machineIds.add(machineA.id);
 
-  const machineB = await prisma.machine.upsert({
-    where: { machineKey: 'PHASE4-PRINTER-B-KEY' },
-    update: { status: 'ACTIVE', lastOnline: new Date() },
-    create: {
-      name: 'Branch Printer B',
-      machineKey: 'PHASE4-PRINTER-B-KEY',
-      printerModel: 'HP LaserJet 400',
-      location: 'Back Office B',
-      status: 'ACTIVE',
-      lastOnline: new Date(),
-      companyId: company.id
-    }
-  });
+    await prisma.printerStatus.deleteMany({ where: { machineId: machineA.id } });
+    await prisma.printerStatus.create({
+      data: {
+        machineId: machineA.id,
+        isOnline: true,
+        paperStatus: 'OK',
+        tonerStatus: 'OK',
+        jamStatus: false,
+        timestamp: new Date()
+      }
+    });
 
-  await prisma.printerStatus.deleteMany({ where: { machineId: machineB.id } });
-  await prisma.printerStatus.create({
-    data: {
-      machineId: machineB.id,
-      isOnline: true,
-      paperStatus: 'OK',
-      tonerStatus: 'OK',
-      jamStatus: false,
-      timestamp: new Date()
-    }
-  });
+    const machineB = await prisma.machine.upsert({
+      where: { machineKey: `PHASE4-PRINTER-B-${runId}` },
+      update: { status: 'ACTIVE', lastOnline: new Date() },
+      create: {
+        name: 'Branch Printer B',
+        machineKey: `PHASE4-PRINTER-B-${runId}`,
+        printerModel: 'HP LaserJet 400',
+        location: 'Back Office B',
+        status: 'ACTIVE',
+        lastOnline: new Date(),
+        companyId: company.id
+      }
+    });
+    tracker.machineIds.add(machineB.id);
 
-  const machineSuspended = await prisma.machine.upsert({
-    where: { machineKey: 'PHASE4-PRINTER-SUSP-KEY' },
-    update: { status: 'SUSPENDED' },
-    create: {
-      name: 'Maintenance Printer',
-      machineKey: 'PHASE4-PRINTER-SUSP-KEY',
-      printerModel: 'EPSON L6460 Series',
-      location: 'Repair Bench',
-      status: 'SUSPENDED',
-      companyId: company.id
-    }
-  });
+    await prisma.printerStatus.deleteMany({ where: { machineId: machineB.id } });
+    await prisma.printerStatus.create({
+      data: {
+        machineId: machineB.id,
+        isOnline: true,
+        paperStatus: 'OK',
+        tonerStatus: 'OK',
+        jamStatus: false,
+        timestamp: new Date()
+      }
+    });
 
-  const operatorUser = { id: 'usr_phase4_op', role: 'SUPERADMIN', email: 'op@phase4.test' };
+    const machineSuspended = await prisma.machine.upsert({
+      where: { machineKey: `PHASE4-PRINTER-SUSP-${runId}` },
+      update: { status: 'SUSPENDED' },
+      create: {
+        name: 'Maintenance Printer',
+        machineKey: `PHASE4-PRINTER-SUSP-${runId}`,
+        printerModel: 'EPSON L6460 Series',
+        location: 'Repair Bench',
+        status: 'SUSPENDED',
+        companyId: company.id
+      }
+    });
+    tracker.machineIds.add(machineSuspended.id);
 
-  // Helper: Clear existing active QRs on test machines to start clean
-  await prisma.printerQr.updateMany({
-    where: { machineId: { in: [machineA.id, machineB.id, machineSuspended.id] }, status: 'ACTIVE' },
-    data: { status: 'REVOKED', revokedReason: 'Resetting test fixture state' }
-  });
+    const operatorUser = { id: 'usr_phase4_op', role: 'SUPERADMIN', email: 'op@phase4.test' };
+
+    // Helper: Clear existing active QRs on this run's test machines to start clean
+    await prisma.printerQr.updateMany({
+      where: { machineId: { in: [machineA.id, machineB.id, machineSuspended.id] }, status: 'ACTIVE' },
+      data: { status: 'REVOKED', revokedReason: 'Resetting test fixture state' }
+    });
 
   console.log('--- TEST CASES EXECUTION ---\n');
 
@@ -290,6 +497,7 @@ async function runTestSuite() {
 
   await test('Case 1: ACTIVE QR creates a fresh customer session', async () => {
     activeQrA = await printerQrService.generatePrinterQr(machineA.id, { label: 'Front Counter QR' }, operatorUser);
+    tracker.printerQrIds.add(activeQrA.id);
 
     const { req, res, next, getStatusCode, getResponseData, getError } = createMockReqRes({
       body: { publicCode: activeQrA.publicCode }
@@ -327,6 +535,7 @@ async function runTestSuite() {
   // Case 2: REVOKED QR is rejected with HTTP 410
   await test('Case 2: REVOKED QR is rejected with HTTP 410', async () => {
     const qrToRevoke = await printerQrService.generatePrinterQr(machineB.id, { label: 'QR to Revoke' }, operatorUser);
+    tracker.printerQrIds.add(qrToRevoke.id);
     await printerQrService.revokePrinterQr(qrToRevoke.id, 'Counter flyer damaged and removed from shop', operatorUser);
 
     const { req, res, next, getError } = createMockReqRes({
@@ -344,11 +553,13 @@ async function runTestSuite() {
   await test('Case 3: REPLACED QR is rejected with HTTP 410', async () => {
     // Generate and then replace
     const oldQr = await printerQrService.generatePrinterQr(machineB.id, { label: 'Original QR' }, operatorUser);
+    tracker.printerQrIds.add(oldQr.id);
     const replacement = await printerQrService.replacePrinterQr(
       oldQr.id,
       { label: 'Rotated QR Flyer', reason: 'Scheduled monthly QR flyer rotation' },
       operatorUser
     );
+    if (replacement?.newQr?.id) tracker.printerQrIds.add(replacement.newQr.id);
 
     const { req, res, next, getError } = createMockReqRes({
       body: { publicCode: oldQr.publicCode }
@@ -372,6 +583,7 @@ async function runTestSuite() {
   // Case 4: Expired session is rejected with HTTP 410
   await test('Case 4: Expired session is rejected with HTTP 410', async () => {
     const expiredCode = 'exp' + crypto.randomBytes(4).toString('hex');
+    tracker.sessionCodes.add(expiredCode);
     await prisma.session.create({
       data: {
         code: expiredCode,
@@ -427,6 +639,8 @@ async function runTestSuite() {
 
     const job = getResponseData().job;
     assert(job, 'Job must be returned');
+    tracker.jobIds.add(job.id);
+    if (job.documentId) tracker.documentIds.add(job.documentId);
     assert(job.machineId === machineA.id, `Job machineId MUST be overridden to session machineA (${machineA.id}), got ${job.machineId}`);
     assert(job.machineId !== machineB.id, 'Job MUST NOT be bound to forged machineB');
 
@@ -534,41 +748,36 @@ async function runTestSuite() {
 
   // Case 10: Duplicate payment confirmation does not create duplicate jobs (idempotency)
   await test('Case 10: Duplicate payment confirmation does not create duplicate jobs (idempotency)', async () => {
-    process.env.APP_ENV = 'staging';
-    process.env.ENABLE_DEMO_PAYMENT = 'true';
-    process.env.RENDER = 'true';
-    process.env.RENDER_SERVICE_ID = 'srv-dbqpapon74is73csbc80';
-    process.env.RENDER_SERVICE_NAME = 'printgo-backend-staging';
-    process.env.RENDER_GIT_BRANCH = 'feature/printgo-production-readiness';
-    process.env.DEMO_PAYMENT_ACCESS_CODE = 'phase4_test_access_code_2026';
+    await withDemoPaymentTestAccessCode(async () => {
+      const { req: req1, res: res1, next: next1, getStatusCode: getStatus1, getResponseData: getData1 } = createMockReqRes({
+        params: { id: createdJobA.shortId },
+        body: { accessCode: 'phase4_test_access_code_2026' },
+        session: { sessionId: sessionCodeA, machineId: machineA.id, role: 'mobile' }
+      });
 
-    const { req: req1, res: res1, next: next1, getStatusCode: getStatus1, getResponseData: getData1 } = createMockReqRes({
-      params: { id: createdJobA.shortId },
-      body: { accessCode: 'phase4_test_access_code_2026' },
-      session: { sessionId: sessionCodeA, machineId: machineA.id, role: 'mobile' }
+      await paymentsController.demoPayment(req1, res1, next1);
+      assert(getStatus1() === 200, `First payment confirmation must succeed, got ${getStatus1()}: ${getData1()?.error}`);
+      const paidJob1 = getData1().job;
+      assert(paidJob1.status === 'WAITING', 'Job must transition to WAITING');
+      if (paidJob1.paymentId) tracker.paymentIds.add(paidJob1.paymentId);
+
+      // Send duplicate payment confirmation
+      const { req: req2, res: res2, next: next2, getStatusCode: getStatus2, getResponseData: getData2 } = createMockReqRes({
+        params: { id: createdJobA.shortId },
+        body: { accessCode: 'phase4_test_access_code_2026' },
+        session: { sessionId: sessionCodeA, machineId: machineA.id, role: 'mobile' }
+      });
+
+      await paymentsController.demoPayment(req2, res2, next2);
+      assert(getStatus2() === 200, 'Duplicate payment must return 200 OK idempotently');
+      const duplicateRes = getData2();
+      assert(duplicateRes.message === 'Job already paid', `Expected 'Job already paid', got ${duplicateRes.message}`);
+      assert(duplicateRes.job.shortId === createdJobA.shortId, 'Must return identical job');
+
+      // Count jobs with this shortId in DB
+      const count = await prisma.printJob.count({ where: { shortId: createdJobA.shortId } });
+      assert(count === 1, `Exactly one job must exist, found ${count}`);
     });
-
-    await paymentsController.demoPayment(req1, res1, next1);
-    assert(getStatus1() === 200, `First payment confirmation must succeed, got ${getStatus1()}: ${getData1()?.error}`);
-    const paidJob1 = getData1().job;
-    assert(paidJob1.status === 'WAITING', 'Job must transition to WAITING');
-
-    // Send duplicate payment confirmation
-    const { req: req2, res: res2, next: next2, getStatusCode: getStatus2, getResponseData: getData2 } = createMockReqRes({
-      params: { id: createdJobA.shortId },
-      body: { accessCode: 'phase4_test_access_code_2026' },
-      session: { sessionId: sessionCodeA, machineId: machineA.id, role: 'mobile' }
-    });
-
-    await paymentsController.demoPayment(req2, res2, next2);
-    assert(getStatus2() === 200, 'Duplicate payment must return 200 OK idempotently');
-    const duplicateRes = getData2();
-    assert(duplicateRes.message === 'Job already paid', `Expected 'Job already paid', got ${duplicateRes.message}`);
-    assert(duplicateRes.job.shortId === createdJobA.shortId, 'Must return identical job');
-
-    // Count jobs with this shortId in DB
-    const count = await prisma.printJob.count({ where: { shortId: createdJobA.shortId } });
-    assert(count === 1, `Exactly one job must exist, found ${count}`);
   });
 
   // Case 11: Job routes strictly to mapped printer room (machine_${machineId})
@@ -594,6 +803,7 @@ async function runTestSuite() {
         pages: 1
       }
     });
+    tracker.documentIds.add(routingDoc.id);
 
     const routingJob = await prisma.printJob.create({
       data: {
@@ -608,6 +818,7 @@ async function runTestSuite() {
         pagesToPrint: 1
       }
     });
+    tracker.jobIds.add(routingJob.id);
 
     await queueService.startPrintingProcess(routingJob.shortId, mockIo);
     await new Promise(r => setTimeout(r, 200));
@@ -687,6 +898,7 @@ async function runTestSuite() {
         pages: 1
       }
     });
+    tracker.documentIds.add(dummyDoc.id);
 
     const freshJob = await prisma.printJob.create({
       data: {
@@ -701,6 +913,7 @@ async function runTestSuite() {
         pagesToPrint: 1
       }
     });
+    tracker.jobIds.add(freshJob.id);
 
     // Worker processes job without agent acknowledgment
     const nullIo = { to: () => ({ emit: () => {} }) };
@@ -784,6 +997,7 @@ async function runTestSuite() {
         pages: 3
       }
     });
+    tracker.documentIds.add(testDoc.id);
     assert(testDoc.id, 'Step 2: Document uploaded');
 
     // Step 3: Configure Print Settings & Submit Job
@@ -814,22 +1028,27 @@ async function runTestSuite() {
     await jobsController.createJob(reqJob, resJob, nextJob);
     assert(getStatusJob() === 200, `Step 3: Job created with status ${getStatusJob()}`);
     const flowJob = getDataJob().job;
+    tracker.jobIds.add(flowJob.id);
+    if (flowJob.documentId) tracker.documentIds.add(flowJob.documentId);
     assert(flowJob.cost === 6, `Expected cost ₹6 for 3 pages double sided, got ₹${flowJob.cost}`);
 
-    // Step 4: Pay via Demo / Gateway Confirmation
-    const { req: reqPay, res: resPay, next: nextPay, getStatusCode: getStatusPay, getResponseData: getDataPay } = createMockReqRes({
-      params: { id: flowJob.shortId },
-      body: { accessCode: 'phase4_test_access_code_2026' },
-      session: {
-        sessionId: qrResolve.sessionCode,
-        machineId: machineA.id,
-        role: 'mobile'
-      }
-    });
+    // Step 4: Pay via Demo / Gateway Confirmation (independent environment)
+    await withDemoPaymentTestAccessCode(async () => {
+      const { req: reqPay, res: resPay, next: nextPay, getStatusCode: getStatusPay, getResponseData: getDataPay } = createMockReqRes({
+        params: { id: flowJob.shortId },
+        body: { accessCode: 'phase4_test_access_code_2026' },
+        session: {
+          sessionId: qrResolve.sessionCode,
+          machineId: machineA.id,
+          role: 'mobile'
+        }
+      });
 
-    await paymentsController.demoPayment(reqPay, resPay, nextPay);
-    assert(getStatusPay() === 200, `Step 4: Payment confirmed, got ${getStatusPay()}: ${getDataPay()?.error}`);
-    assert(getDataPay().job.status === 'WAITING', 'Job transitioned to WAITING');
+      await paymentsController.demoPayment(reqPay, resPay, nextPay);
+      assert(getStatusPay() === 200, `Step 4: Payment confirmed, got ${getStatusPay()}: ${getDataPay()?.error}`);
+      assert(getDataPay().job.status === 'WAITING', 'Job transitioned to WAITING');
+      if (getDataPay().job?.paymentId) tracker.paymentIds.add(getDataPay().job.paymentId);
+    });
 
     // Step 5: Customer Tracks Job Status
     const { req: reqTrack, res: resTrack, next: nextTrack, getStatusCode: getStatusTrack, getResponseData: getDataTrack } = createMockReqRes({
@@ -849,262 +1068,272 @@ async function runTestSuite() {
 
   // Case 19: Device-specific customer QR -> DB Session -> DB PrintJob binding.
   // The same Machine has two physical printers and therefore two independent active customer QRs.
-  const previousMultiPrinterFlag = process.env.ENABLE_MULTI_PRINTER_DISPATCH;
   await test('Case 19: Device QR binds its exact PrinterDevice through Session and PrintJob', async () => {
-    process.env.ENABLE_MULTI_PRINTER_DISPATCH = 'true';
-    await prisma.printerQr.updateMany({
-      where: { machineId: machineA.id, printerDeviceId: { not: null }, status: 'ACTIVE' },
-      data: { status: 'REVOKED', revokedReason: 'Resetting Phase 4 device QR fixture' }
-    });
+    await withMultiPrinterDispatchEnv('true', async () => {
+      await prisma.printerQr.updateMany({
+        where: { machineId: machineA.id, printerDeviceId: { not: null }, status: 'ACTIVE' },
+        data: { status: 'REVOKED', revokedReason: 'Resetting Phase 4 device QR fixture' }
+      });
 
-    const deviceA1 = await prisma.printerDevice.upsert({
-      where: { machineId_windowsPrinterName: { machineId: machineA.id, windowsPrinterName: 'PHASE4-QUEUE-COUNTER-A' } },
-      update: {
-        displayName: 'Counter Printer A',
-        status: 'ACTIVE',
-        approvedAt: new Date(),
-        approvedBy: operatorUser.id
-      },
-      create: {
-        machineId: machineA.id,
-        displayName: 'Counter Printer A',
-        windowsPrinterName: 'PHASE4-QUEUE-COUNTER-A',
-        driverName: 'Phase 4 Test Driver A',
-        portName: 'USB001',
-        connectionType: 'USB',
-        status: 'ACTIVE',
-        approvedAt: new Date(),
-        approvedBy: operatorUser.id,
-        sortOrder: 0
-      }
-    });
-
-    const deviceA2 = await prisma.printerDevice.upsert({
-      where: { machineId_windowsPrinterName: { machineId: machineA.id, windowsPrinterName: 'PHASE4-QUEUE-COUNTER-B' } },
-      update: {
-        displayName: 'Counter Printer B',
-        status: 'ACTIVE',
-        approvedAt: new Date(),
-        approvedBy: operatorUser.id
-      },
-      create: {
-        machineId: machineA.id,
-        displayName: 'Counter Printer B',
-        windowsPrinterName: 'PHASE4-QUEUE-COUNTER-B',
-        driverName: 'Phase 4 Test Driver B',
-        portName: 'USB002',
-        connectionType: 'USB',
-        status: 'ACTIVE',
-        approvedAt: new Date(),
-        approvedBy: operatorUser.id,
-        sortOrder: 1
-      }
-    });
-
-    const qrA1 = await printerQrService.generatePrinterDeviceQr(
-      deviceA1.id,
-      { label: 'Counter A Customer QR' },
-      operatorUser
-    );
-    const qrA2 = await printerQrService.generatePrinterDeviceQr(
-      deviceA2.id,
-      { label: 'Counter B Customer QR' },
-      operatorUser
-    );
-
-    assert(qrA1.printerDeviceId === deviceA1.id, 'First device QR must bind to Counter Printer A');
-    assert(qrA2.printerDeviceId === deviceA2.id, 'Second device QR must bind to Counter Printer B');
-    assert(qrA1.machineId === machineA.id && qrA2.machineId === machineA.id, 'Both device QRs must retain the same Machine boundary');
-    assert(qrA1.publicCode !== qrA2.publicCode, 'Each physical printer must have a different permanent public code');
-
-    const activeDeviceQrCount = await prisma.printerQr.count({
-      where: { machineId: machineA.id, printerDeviceId: { not: null }, status: 'ACTIVE' }
-    });
-    assert(activeDeviceQrCount === 2, 'Two physical printers under one Machine must be allowed to have independent ACTIVE QRs');
-
-    const resolved = await printerQrService.resolvePrinterQr(qrA1.publicCode);
-    assert(resolved.success === true, 'Scanning device A QR must create a fresh session');
-
-    const session = await prisma.session.findUnique({ where: { code: resolved.sessionCode } });
-    assert(session.machineId === machineA.id, 'Device session must retain the parent Machine ID');
-    assert(session.printerQrId === qrA1.id, 'Device session must retain the exact permanent QR ID');
-    assert(session.printerDeviceId === deviceA1.id, 'Device session must bind to Counter Printer A, not the other queue');
-
-    const preScan = await printerQrService.getPublicPrinterQrInfo(qrA1.publicCode);
-    assert(preScan.printer.name === deviceA1.displayName, 'Public QR preview should show the physical device display name');
-    assert(preScan.machineId === undefined && preScan.printerDeviceId === undefined, 'Public QR preview must not expose internal database IDs');
-
-    // A forged client printerDeviceId must not redirect a job to Counter Printer B.
-    const { req, res, next, getStatusCode, getResponseData, getError } = createMockReqRes({
-      body: {
-        printerDeviceId: deviceA2.id,
-        file: {
-          originalName: 'DeviceBoundJob.pdf',
-          filename: 'DeviceBoundJob_' + Date.now() + '.pdf',
-          mimetype: 'application/pdf',
-          size: 4096,
-          pages: 2
+      const deviceA1 = await prisma.printerDevice.upsert({
+        where: { machineId_windowsPrinterName: { machineId: machineA.id, windowsPrinterName: `PHASE4-QUEUE-COUNTER-A-${runId}` } },
+        update: {
+          displayName: 'Counter Printer A',
+          status: 'ACTIVE',
+          approvedAt: new Date(),
+          approvedBy: operatorUser.id
         },
-        settings: {
-          color: 'bw',
-          duplex: 'single',
-          copies: 1,
-          pageRangeType: 'all',
-          pagesToPrint: 2
+        create: {
+          machineId: machineA.id,
+          displayName: 'Counter Printer A',
+          windowsPrinterName: `PHASE4-QUEUE-COUNTER-A-${runId}`,
+          driverName: 'Phase 4 Test Driver A',
+          portName: 'USB001',
+          connectionType: 'USB',
+          status: 'ACTIVE',
+          approvedAt: new Date(),
+          approvedBy: operatorUser.id,
+          sortOrder: 0
         }
-      },
-      session: {
-        sessionId: resolved.sessionCode,
-        machineId: machineA.id,
-        role: 'mobile'
-      }
-    });
+      });
 
-    await jobsController.createJob(req, res, next);
-    assert(!getError(), `Device-bound job should be accepted: ${getError()?.message}`);
-    assert(getStatusCode() === 200, `Expected 200 for device-bound job, got ${getStatusCode()}`);
-    const job = getResponseData().job;
-    assert(job.machineId === machineA.id, 'PrintJob must remain inside the owning Machine boundary');
-    assert(job.printerDeviceId === deviceA1.id, 'PrintJob must use the database Session binding and ignore the forged client device ID');
-    assert(job.printerDeviceId !== deviceA2.id, 'PrintJob must not be redirected to Counter Printer B');
+      const deviceA2 = await prisma.printerDevice.upsert({
+        where: { machineId_windowsPrinterName: { machineId: machineA.id, windowsPrinterName: `PHASE4-QUEUE-COUNTER-B-${runId}` } },
+        update: {
+          displayName: 'Counter Printer B',
+          status: 'ACTIVE',
+          approvedAt: new Date(),
+          approvedBy: operatorUser.id
+        },
+        create: {
+          machineId: machineA.id,
+          displayName: 'Counter Printer B',
+          windowsPrinterName: `PHASE4-QUEUE-COUNTER-B-${runId}`,
+          driverName: 'Phase 4 Test Driver B',
+          portName: 'USB002',
+          connectionType: 'USB',
+          status: 'ACTIVE',
+          approvedAt: new Date(),
+          approvedBy: operatorUser.id,
+          sortOrder: 1
+        }
+      });
+
+      const qrA1 = await printerQrService.generatePrinterDeviceQr(
+        deviceA1.id,
+        { label: 'Counter A Customer QR' },
+        operatorUser
+      );
+      tracker.printerQrIds.add(qrA1.id);
+      const qrA2 = await printerQrService.generatePrinterDeviceQr(
+        deviceA2.id,
+        { label: 'Counter B Customer QR' },
+        operatorUser
+      );
+      tracker.printerQrIds.add(qrA2.id);
+
+      assert(qrA1.printerDeviceId === deviceA1.id, 'First device QR must bind to Counter Printer A');
+      assert(qrA2.printerDeviceId === deviceA2.id, 'Second device QR must bind to Counter Printer B');
+      assert(qrA1.machineId === machineA.id && qrA2.machineId === machineA.id, 'Both device QRs must retain the same Machine boundary');
+      assert(qrA1.publicCode !== qrA2.publicCode, 'Each physical printer must have a different permanent public code');
+
+      const activeDeviceQrCount = await prisma.printerQr.count({
+        where: { machineId: machineA.id, printerDeviceId: { not: null }, status: 'ACTIVE' }
+      });
+      assert(activeDeviceQrCount === 2, 'Two physical printers under one Machine must be allowed to have independent ACTIVE QRs');
+
+      const resolved = await printerQrService.resolvePrinterQr(qrA1.publicCode);
+      assert(resolved.success === true, 'Scanning device A QR must create a fresh session');
+
+      const session = await prisma.session.findUnique({ where: { code: resolved.sessionCode } });
+      assert(session.machineId === machineA.id, 'Device session must retain the parent Machine ID');
+      assert(session.printerQrId === qrA1.id, 'Device session must retain the exact permanent QR ID');
+      assert(session.printerDeviceId === deviceA1.id, 'Device session must bind to Counter Printer A, not the other queue');
+
+      const preScan = await printerQrService.getPublicPrinterQrInfo(qrA1.publicCode);
+      assert(preScan.printer.name === deviceA1.displayName, 'Public QR preview should show the physical device display name');
+      assert(preScan.machineId === undefined && preScan.printerDeviceId === undefined, 'Public QR preview must not expose internal database IDs');
+
+      // A forged client printerDeviceId must not redirect a job to Counter Printer B.
+      const { req, res, next, getStatusCode, getResponseData, getError } = createMockReqRes({
+        body: {
+          printerDeviceId: deviceA2.id,
+          file: {
+            originalName: 'DeviceBoundJob.pdf',
+            filename: 'DeviceBoundJob_' + Date.now() + '.pdf',
+            mimetype: 'application/pdf',
+            size: 4096,
+            pages: 2
+          },
+          settings: {
+            color: 'bw',
+            duplex: 'single',
+            copies: 1,
+            pageRangeType: 'all',
+            pagesToPrint: 2
+          }
+        },
+        session: {
+          sessionId: resolved.sessionCode,
+          machineId: machineA.id,
+          role: 'mobile'
+        }
+      });
+
+      await jobsController.createJob(req, res, next);
+      assert(!getError(), `Device-bound job should be accepted: ${getError()?.message}`);
+      assert(getStatusCode() === 200, `Expected 200 for device-bound job, got ${getStatusCode()}`);
+      const job = getResponseData().job;
+      tracker.jobIds.add(job.id);
+      if (job.documentId) tracker.documentIds.add(job.documentId);
+      assert(job.machineId === machineA.id, 'PrintJob must remain inside the owning Machine boundary');
+      assert(job.printerDeviceId === deviceA1.id, 'PrintJob must use the database Session binding and ignore the forged client device ID');
+      assert(job.printerDeviceId !== deviceA2.id, 'PrintJob must not be redirected to Counter Printer B');
+    });
   });
 
   // Device-specific rotation must preserve the immutable PrinterDevice binding.
   await test('Case 20: Rotating a device QR preserves its PrinterDevice mapping', async () => {
-    const device = await prisma.printerDevice.findFirst({
-      where: { machineId: machineA.id, windowsPrinterName: 'PHASE4-QUEUE-COUNTER-A' }
+    await withMultiPrinterDispatchEnv('true', async () => {
+      const device = await prisma.printerDevice.findFirst({
+        where: { machineId: machineA.id, windowsPrinterName: `PHASE4-QUEUE-COUNTER-A-${runId}` }
+      });
+      const currentQr = await prisma.printerQr.findFirst({
+        where: { printerDeviceId: device.id, status: 'ACTIVE' }
+      });
+      const replacement = await printerQrService.replacePrinterQr(
+        currentQr.id,
+        { reason: 'QR label damaged and needs a fresh flyer', label: 'Counter A Replacement' },
+        operatorUser
+      );
+      if (replacement?.newQr?.id) tracker.printerQrIds.add(replacement.newQr.id);
+      assert(replacement.newQr.printerDeviceId === device.id, 'Replacement QR must remain bound to the same physical PrinterDevice');
+      assert(replacement.newQr.machineId === machineA.id, 'Replacement QR must preserve the parent Machine binding');
     });
-    const currentQr = await prisma.printerQr.findFirst({
-      where: { printerDeviceId: device.id, status: 'ACTIVE' }
-    });
-    const replacement = await printerQrService.replacePrinterQr(
-      currentQr.id,
-      { reason: 'QR label damaged and needs a fresh flyer', label: 'Counter A Replacement' },
-      operatorUser
-    );
-    assert(replacement.newQr.printerDeviceId === device.id, 'Replacement QR must remain bound to the same physical PrinterDevice');
-    assert(replacement.newQr.machineId === machineA.id, 'Replacement QR must preserve the parent Machine binding');
-    if (previousMultiPrinterFlag === undefined) delete process.env.ENABLE_MULTI_PRINTER_DISPATCH;
-    else process.env.ENABLE_MULTI_PRINTER_DISPATCH = previousMultiPrinterFlag;
   });
 
   // Case 21: PR9 placeholder-bound historical Machine QR remains legacy-compatible.
   await test('Case 21: Historical placeholder-bound Machine QR still creates a Machine-scoped session and job', async () => {
-    const previousFlag = process.env.ENABLE_MULTI_PRINTER_DISPATCH;
-    delete process.env.ENABLE_MULTI_PRINTER_DISPATCH;
-
-    let placeholder = await prisma.printerDevice.findFirst({
-      where: {
-        machineId: machineA.id,
-        isDefault: true,
-        status: 'DISCOVERY_REQUIRED',
-        approvedAt: null,
-        windowsPrinterName: null
-      }
-    });
-    if (!placeholder) {
-      placeholder = await prisma.printerDevice.create({
-        data: {
+    await withMultiPrinterDispatchEnv(undefined, async () => {
+      let placeholder = await prisma.printerDevice.findFirst({
+        where: {
           machineId: machineA.id,
-          displayName: 'Legacy Primary Printer (pending discovery)',
-          windowsPrinterName: null,
-          status: 'DISCOVERY_REQUIRED',
-          healthStatus: 'UNKNOWN',
           isDefault: true,
-          sortOrder: 0
+          status: 'DISCOVERY_REQUIRED',
+          approvedAt: null,
+          windowsPrinterName: null
         }
       });
-    }
-
-    await prisma.printerQr.updateMany({
-      where: { printerDeviceId: placeholder.id, status: 'ACTIVE' },
-      data: { status: 'REVOKED', revokedReason: 'Resetting legacy placeholder QR test' }
-    });
-
-    const legacyBoundQr = await prisma.printerQr.create({
-      data: {
-        publicCode: printerQrService.generateSecurePublicCode(),
-        label: 'Legacy Machine QR (backfilled placeholder)',
-        status: 'ACTIVE',
-        machineId: machineA.id,
-        printerDeviceId: placeholder.id,
-        generatedBy: operatorUser.id
+      if (!placeholder) {
+        placeholder = await prisma.printerDevice.create({
+          data: {
+            machineId: machineA.id,
+            displayName: 'Legacy Primary Printer (pending discovery)',
+            windowsPrinterName: null,
+            status: 'DISCOVERY_REQUIRED',
+            healthStatus: 'UNKNOWN',
+            isDefault: true,
+            sortOrder: 0
+          }
+        });
       }
-    });
 
-    const publicInfo = await printerQrService.getPublicPrinterQrInfo(legacyBoundQr.publicCode);
-    assert(publicInfo.printer.name === machineA.name, 'Legacy placeholder label must not leak as the customer-facing printer name');
+      await prisma.printerQr.updateMany({
+        where: { printerDeviceId: placeholder.id, status: 'ACTIVE' },
+        data: { status: 'REVOKED', revokedReason: 'Resetting legacy placeholder QR test' }
+      });
 
-    const resolved = await printerQrService.resolvePrinterQr(legacyBoundQr.publicCode);
-    const legacySession = await prisma.session.findUnique({ where: { code: resolved.sessionCode } });
-    assert(legacySession.machineId === machineA.id, 'Legacy placeholder QR must still bind to its Machine');
-    assert(legacySession.printerQrId === legacyBoundQr.id, 'Legacy placeholder QR must retain its permanent QR reference');
-    assert(legacySession.printerDeviceId === null, 'A pending-discovery placeholder must not become a customer print target');
-
-    const { req, res, next, getStatusCode, getResponseData, getError } = createMockReqRes({
-      body: {
-        file: {
-          originalName: 'LegacyPlaceholderJob.pdf',
-          filename: 'LegacyPlaceholderJob_' + Date.now() + '.pdf',
-          mimetype: 'application/pdf',
-          size: 2048,
-          pages: 1
-        },
-        settings: {
-          color: 'bw',
-          duplex: 'single',
-          copies: 1,
-          pageRangeType: 'all',
-          pagesToPrint: 1
+      const legacyBoundQr = await prisma.printerQr.create({
+        data: {
+          publicCode: printerQrService.generateSecurePublicCode(),
+          label: 'Legacy Machine QR (backfilled placeholder)',
+          status: 'ACTIVE',
+          machineId: machineA.id,
+          printerDeviceId: placeholder.id,
+          generatedBy: operatorUser.id
         }
-      },
-      session: { sessionId: resolved.sessionCode, machineId: machineA.id, role: 'mobile' }
-    });
-    await jobsController.createJob(req, res, next);
-    assert(!getError(), `Legacy placeholder job must be accepted: ${getError()?.message}`);
-    assert(getStatusCode() === 200, 'Legacy placeholder job should return HTTP 200');
-    assert(getResponseData().job.printerDeviceId === null, 'Legacy placeholder job must remain Machine-scoped');
+      });
+      tracker.printerQrIds.add(legacyBoundQr.id);
 
-    if (previousFlag === undefined) delete process.env.ENABLE_MULTI_PRINTER_DISPATCH;
-    else process.env.ENABLE_MULTI_PRINTER_DISPATCH = previousFlag;
+      const publicInfo = await printerQrService.getPublicPrinterQrInfo(legacyBoundQr.publicCode);
+      assert(publicInfo.printer.name === machineA.name, 'Legacy placeholder label must not leak as the customer-facing printer name');
+
+      const resolved = await printerQrService.resolvePrinterQr(legacyBoundQr.publicCode);
+      const legacySession = await prisma.session.findUnique({ where: { code: resolved.sessionCode } });
+      assert(legacySession.machineId === machineA.id, 'Legacy placeholder QR must still bind to its Machine');
+      assert(legacySession.printerQrId === legacyBoundQr.id, 'Legacy placeholder QR must retain its permanent QR reference');
+      assert(legacySession.printerDeviceId === null, 'A pending-discovery placeholder must not become a customer print target');
+
+      const { req, res, next, getStatusCode, getResponseData, getError } = createMockReqRes({
+        body: {
+          file: {
+            originalName: 'LegacyPlaceholderJob.pdf',
+            filename: 'LegacyPlaceholderJob_' + Date.now() + '.pdf',
+            mimetype: 'application/pdf',
+            size: 2048,
+            pages: 1
+          },
+          settings: {
+            color: 'bw',
+            duplex: 'single',
+            copies: 1,
+            pageRangeType: 'all',
+            pagesToPrint: 1
+          }
+        },
+        session: { sessionId: resolved.sessionCode, machineId: machineA.id, role: 'mobile' }
+      });
+      await jobsController.createJob(req, res, next);
+      assert(!getError(), `Legacy placeholder job must be accepted: ${getError()?.message}`);
+      assert(getStatusCode() === 200, 'Legacy placeholder job should return HTTP 200');
+      const legacyJob = getResponseData().job;
+      tracker.jobIds.add(legacyJob.id);
+      if (legacyJob.documentId) tracker.documentIds.add(legacyJob.documentId);
+      assert(legacyJob.printerDeviceId === null, 'Legacy placeholder job must remain Machine-scoped');
+    });
   });
 
   // Case 22: Real device QR stays unavailable until Agent per-printer dispatch is enabled.
   await test('Case 22: Device QR activation and scanning are fail-closed while dispatch feature flag is off', async () => {
-    const previousFlag = process.env.ENABLE_MULTI_PRINTER_DISPATCH;
-    delete process.env.ENABLE_MULTI_PRINTER_DISPATCH;
-    const device = await prisma.printerDevice.findFirst({
-      where: { machineId: machineA.id, windowsPrinterName: 'PHASE4-QUEUE-COUNTER-A' }
+    await withMultiPrinterDispatchEnv(undefined, async () => {
+      const device = await prisma.printerDevice.findFirst({
+        where: { machineId: machineA.id, windowsPrinterName: `PHASE4-QUEUE-COUNTER-A-${runId}` }
+      });
+      const currentQr = await prisma.printerQr.findFirst({
+        where: { printerDeviceId: device.id, status: 'ACTIVE' }
+      });
+
+      let generateBlocked = false;
+      try {
+        await printerQrService.generatePrinterDeviceQr(device.id, { label: 'Must stay gated' }, operatorUser);
+      } catch (error) {
+        generateBlocked = error.statusCode === 503;
+      }
+      assert(generateBlocked, 'Device QR creation must remain disabled unless multi-printer dispatch is enabled');
+
+      let resolveBlocked = false;
+      try {
+        await printerQrService.resolvePrinterQr(currentQr.publicCode);
+      } catch (error) {
+        resolveBlocked = error.statusCode === 503;
+      }
+      assert(resolveBlocked, 'An existing device QR must not create customer sessions while dispatch is disabled');
     });
-    const currentQr = await prisma.printerQr.findFirst({
-      where: { printerDeviceId: device.id, status: 'ACTIVE' }
-    });
-
-    let generateBlocked = false;
-    try {
-      await printerQrService.generatePrinterDeviceQr(device.id, { label: 'Must stay gated' }, operatorUser);
-    } catch (error) {
-      generateBlocked = error.statusCode === 503;
-    }
-    assert(generateBlocked, 'Device QR creation must remain disabled unless multi-printer dispatch is enabled');
-
-    let resolveBlocked = false;
-    try {
-      await printerQrService.resolvePrinterQr(currentQr.publicCode);
-    } catch (error) {
-      resolveBlocked = error.statusCode === 503;
-    }
-    assert(resolveBlocked, 'An existing device QR must not create customer sessions while dispatch is disabled');
-
-    if (previousFlag === undefined) delete process.env.ENABLE_MULTI_PRINTER_DISPATCH;
-    else process.env.ENABLE_MULTI_PRINTER_DISPATCH = previousFlag;
   });
 
   console.log('\n======================================================================');
   console.log(`PHASE 4 TEST SUMMARY: ${passed} PASSED, ${failed} FAILED`);
   console.log('======================================================================\n');
-
-  await prisma.$disconnect();
+  } finally {
+    try {
+      await cleanupPhase4Fixtures(tracker);
+    } finally {
+      if (typeof queueService.closeQueueService === 'function') {
+        await queueService.closeQueueService();
+      }
+      await prisma.$disconnect();
+    }
+  }
 
   if (failed > 0) {
     process.exit(1);
