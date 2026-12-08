@@ -319,7 +319,7 @@ exports.resolveReconciliation = async (req, res, next) => {
       user: req.user
     });
 
-    res.status(200).json({ success: true, record: updated });
+    res.status(200).json(serializeBigInts({ success: true, record: updated }));
   } catch (error) {
     next(error);
   }
