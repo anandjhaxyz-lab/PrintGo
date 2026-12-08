@@ -1067,7 +1067,7 @@ async function runTestSuite() {
   });
 
   // Case 19: Device-specific customer QR -> DB Session -> DB PrintJob binding.
-  // The same Machine has two physical printers and therefore two independent active customer QRs.
+  // The same Machine has three physical printers and therefore three independent active customer QRs.
   await test('Case 19: Device QR binds its exact PrinterDevice through Session and PrintJob', async () => {
     await withMultiPrinterDispatchEnv('true', async () => {
       await prisma.printerQr.updateMany({
@@ -1119,6 +1119,28 @@ async function runTestSuite() {
         }
       });
 
+      const deviceA3 = await prisma.printerDevice.upsert({
+        where: { machineId_windowsPrinterName: { machineId: machineA.id, windowsPrinterName: `PHASE4-QUEUE-COUNTER-C-${runId}` } },
+        update: {
+          displayName: 'Counter Printer C',
+          status: 'ACTIVE',
+          approvedAt: new Date(),
+          approvedBy: operatorUser.id
+        },
+        create: {
+          machineId: machineA.id,
+          displayName: 'Counter Printer C',
+          windowsPrinterName: `PHASE4-QUEUE-COUNTER-C-${runId}`,
+          driverName: 'Phase 4 Test Driver C',
+          portName: 'USB003',
+          connectionType: 'USB',
+          status: 'ACTIVE',
+          approvedAt: new Date(),
+          approvedBy: operatorUser.id,
+          sortOrder: 2
+        }
+      });
+
       const qrA1 = await printerQrService.generatePrinterDeviceQr(
         deviceA1.id,
         { label: 'Counter A Customer QR' },
@@ -1131,16 +1153,36 @@ async function runTestSuite() {
         operatorUser
       );
       tracker.printerQrIds.add(qrA2.id);
+      const qrA3 = await printerQrService.generatePrinterDeviceQr(
+        deviceA3.id,
+        { label: 'Counter C Customer QR' },
+        operatorUser
+      );
+      tracker.printerQrIds.add(qrA3.id);
 
       assert(qrA1.printerDeviceId === deviceA1.id, 'First device QR must bind to Counter Printer A');
       assert(qrA2.printerDeviceId === deviceA2.id, 'Second device QR must bind to Counter Printer B');
-      assert(qrA1.machineId === machineA.id && qrA2.machineId === machineA.id, 'Both device QRs must retain the same Machine boundary');
-      assert(qrA1.publicCode !== qrA2.publicCode, 'Each physical printer must have a different permanent public code');
+      assert(qrA3.printerDeviceId === deviceA3.id, 'Third device QR must bind to Counter Printer C');
+      assert(
+        [qrA1, qrA2, qrA3].every((qr) => qr.machineId === machineA.id),
+        'All three device QRs must retain the same Machine boundary'
+      );
+      assert(
+        new Set([qrA1.publicCode, qrA2.publicCode, qrA3.publicCode]).size === 3,
+        'Each physical printer must have a different permanent public code'
+      );
 
       const activeDeviceQrCount = await prisma.printerQr.count({
         where: { machineId: machineA.id, printerDeviceId: { not: null }, status: 'ACTIVE' }
       });
-      assert(activeDeviceQrCount === 2, 'Two physical printers under one Machine must be allowed to have independent ACTIVE QRs');
+      assert(activeDeviceQrCount === 3, 'Three physical printers under one Machine must be allowed to have independent ACTIVE QRs');
+
+      const resolvedC = await printerQrService.resolvePrinterQr(qrA3.publicCode);
+      assert(resolvedC.success === true, 'Scanning Counter Printer C QR must create a fresh session');
+      const sessionC = await prisma.session.findUnique({ where: { code: resolvedC.sessionCode } });
+      assert(sessionC.machineId === machineA.id, 'Counter C session must retain the parent Machine ID');
+      assert(sessionC.printerQrId === qrA3.id, 'Counter C session must retain its exact permanent QR ID');
+      assert(sessionC.printerDeviceId === deviceA3.id, 'Counter C session must bind to Counter Printer C');
 
       const resolved = await printerQrService.resolvePrinterQr(qrA1.publicCode);
       assert(resolved.success === true, 'Scanning device A QR must create a fresh session');
@@ -1189,6 +1231,42 @@ async function runTestSuite() {
       assert(job.machineId === machineA.id, 'PrintJob must remain inside the owning Machine boundary');
       assert(job.printerDeviceId === deviceA1.id, 'PrintJob must use the database Session binding and ignore the forged client device ID');
       assert(job.printerDeviceId !== deviceA2.id, 'PrintJob must not be redirected to Counter Printer B');
+
+      // A third customer scanning Counter C's dedicated QR must route only to C.
+      const { req: reqC, res: resC, next: nextC, getStatusCode: getStatusC, getResponseData: getDataC, getError: getErrorC } = createMockReqRes({
+        body: {
+          printerDeviceId: deviceA1.id,
+          file: {
+            originalName: 'DeviceBoundJob-C.pdf',
+            filename: 'DeviceBoundJob-C_' + Date.now() + '.pdf',
+            mimetype: 'application/pdf',
+            size: 4096,
+            pages: 2
+          },
+          settings: {
+            color: 'bw',
+            duplex: 'single',
+            copies: 1,
+            pageRangeType: 'all',
+            pagesToPrint: 2
+          }
+        },
+        session: {
+          sessionId: resolvedC.sessionCode,
+          machineId: machineA.id,
+          role: 'mobile'
+        }
+      });
+
+      await jobsController.createJob(reqC, resC, nextC);
+      assert(!getErrorC(), `Counter C device-bound job should be accepted: ${getErrorC()?.message}`);
+      assert(getStatusC() === 200, `Expected Counter C job HTTP 200, got ${getStatusC()}`);
+      const jobC = getDataC().job;
+      tracker.jobIds.add(jobC.id);
+      if (jobC.documentId) tracker.documentIds.add(jobC.documentId);
+      assert(jobC.machineId === machineA.id, 'Counter C PrintJob must remain inside the owning Machine boundary');
+      assert(jobC.printerDeviceId === deviceA3.id, 'Counter C PrintJob must use the database Session binding and ignore the forged client device ID');
+      assert(jobC.printerDeviceId !== deviceA1.id && jobC.printerDeviceId !== deviceA2.id, 'Counter C PrintJob must not be redirected to printer A or B');
     });
   });
 
