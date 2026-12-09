@@ -1,45 +1,51 @@
 import { describe, it, expect } from 'vitest';
 import { isPlaceholderMachine } from '../utils/printerMachineVisibility';
 
-const placeholder = {
+const emptyOfflineMachine = {
   id: 'machine-placeholder',
-  name: 'Main Shop Printer - Epson L6460 - Replacement',
-  status: 'INACTIVE',
+  name: 'Main Shop Printer - Epson L6460',
+  status: 'ACTIVE',
   printerModel: 'Unknown',
   connectionType: 'Unknown',
-  lastOnline: null,
+  lastOnline: '2026-12-06T10:00:00.000Z',
   isOnline: false,
   agentOnline: false,
-  printerStatuses: [],
+  printerStatuses: [{ timestamp: '2026-12-06T10:00:00.000Z', isOnline: false }],
   printerDevices: []
 };
 
 describe('printer machine placeholder visibility', () => {
-  it('hides only an inactive, unconfigured machine with no operational or QR history', () => {
-    expect(isPlaceholderMachine(placeholder)).toBe(true);
+  it('archives an empty offline machine even when it has stale heartbeat and telemetry history', () => {
+    expect(isPlaceholderMachine(emptyOfflineMachine)).toBe(true);
   });
 
-  it('keeps active machines visible even when their Agent is offline and model data is unknown', () => {
-    expect(isPlaceholderMachine({ ...placeholder, status: 'ACTIVE' })).toBe(false);
+  it('archives an inactive unconfigured machine with no current printer resources', () => {
+    expect(isPlaceholderMachine({ ...emptyOfflineMachine, status: 'INACTIVE', lastOnline: null, printerStatuses: [] })).toBe(true);
   });
 
-  it('keeps inactive provisioned machines visible when connection type is configured', () => {
-    expect(isPlaceholderMachine({ ...placeholder, connectionType: 'USB' })).toBe(false);
+  it('keeps a machine visible when its Agent is currently online', () => {
+    expect(isPlaceholderMachine({ ...emptyOfflineMachine, agentOnline: true })).toBe(false);
+    expect(isPlaceholderMachine({ ...emptyOfflineMachine, isOnline: true })).toBe(false);
   });
 
-  it('keeps machines with telemetry history visible', () => {
-    expect(isPlaceholderMachine({ ...placeholder, lastOnline: '2026-12-09T10:00:00.000Z' })).toBe(false);
-    expect(isPlaceholderMachine({ ...placeholder, printerStatuses: [{ timestamp: '2026-12-09T10:00:00.000Z' }] })).toBe(false);
+  it('keeps a machine visible when it has an active physical printer, even before its QR is generated', () => {
+    expect(isPlaceholderMachine({
+      ...emptyOfflineMachine,
+      printerDevices: [{ id: 'device-1', status: 'ACTIVE' }]
+    })).toBe(false);
   });
 
-  it('keeps machines with an active physical device or QR history visible', () => {
-    expect(isPlaceholderMachine({ ...placeholder, printerDevices: [{ status: 'ACTIVE' }] })).toBe(false);
-    expect(isPlaceholderMachine(placeholder, { hasQrHistory: true })).toBe(false);
-    expect(isPlaceholderMachine(placeholder, { hasActiveDeviceQr: true })).toBe(false);
+  it('keeps a machine visible when it has an active legacy or device QR', () => {
+    expect(isPlaceholderMachine(emptyOfflineMachine, { hasActiveQr: true })).toBe(false);
+    expect(isPlaceholderMachine(emptyOfflineMachine, { hasActiveDeviceQr: true })).toBe(false);
   });
 
-  it('does not classify suspended or unknown-status machines as placeholders', () => {
-    expect(isPlaceholderMachine({ ...placeholder, status: 'SUSPENDED' })).toBe(false);
-    expect(isPlaceholderMachine({ ...placeholder, status: undefined })).toBe(false);
+  it('keeps provisioned/configured machines visible', () => {
+    expect(isPlaceholderMachine({ ...emptyOfflineMachine, connectionType: 'USB' })).toBe(false);
+    expect(isPlaceholderMachine({ ...emptyOfflineMachine, printerModel: 'Epson L6460' })).toBe(false);
+  });
+
+  it('keeps suspended machines visible for administration', () => {
+    expect(isPlaceholderMachine({ ...emptyOfflineMachine, status: 'SUSPENDED' })).toBe(false);
   });
 });
