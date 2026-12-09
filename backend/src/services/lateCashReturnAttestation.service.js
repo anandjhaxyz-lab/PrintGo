@@ -11,6 +11,22 @@ const TARGET = Object.freeze({
   currency: 'INR'
 });
 
+const hasConsistentCashPaymentIndicators = (payment) => {
+  const paymentMethod = String(payment?.paymentMethod || '').trim().toLowerCase();
+  const paymentGroup = String(payment?.paymentGroup || '').trim().toLowerCase();
+  const gatewayOrderId = String(payment?.gatewayOrderId || '').trim().toLowerCase();
+
+  // Any populated indicator that contradicts cash-at-counter is a hard reject.
+  if (paymentMethod && paymentMethod !== 'cash') return false;
+  if (paymentGroup && paymentGroup !== 'cash') return false;
+  if (gatewayOrderId && !gatewayOrderId.startsWith('cash_order_')) return false;
+
+  // Require at least one authoritative cash indicator; do not infer from absence.
+  return paymentMethod === 'cash' ||
+    paymentGroup === 'cash' ||
+    gatewayOrderId.startsWith('cash_order_');
+};
+
 const parseDetails = (value) => {
   if (value && typeof value === 'object' && !Array.isArray(value)) return value;
   try {
@@ -69,10 +85,8 @@ const recordLateCashReturnAttestation = async ({
       Number(job.payment.amount) !== TARGET.amount ||
       job.payment.type !== 'PRINT_JOB' ||
       job.payment.currency !== TARGET.currency ||
-      !(String(job.paymentMethod || job.payment.paymentMethod || '').toLowerCase() === 'cash' ||
-        String(job.payment.paymentGroup || '').toLowerCase() === 'cash' ||
-        String(job.payment.gatewayOrderId || '').toLowerCase().startsWith('cash_order_')) ||
-      String(job.paymentMode || '').toUpperCase() !== 'CASH_AT_COUNTER'
+      !hasConsistentCashPaymentIndicators(job.payment) ||
+      String(job.paymentMode || '').trim().toUpperCase() !== 'CASH_AT_COUNTER'
     ) {
       throw new AppError('Historical job/payment facts do not match the approved cash-return case', 409);
     }

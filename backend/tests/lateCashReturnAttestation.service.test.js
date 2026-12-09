@@ -132,6 +132,17 @@ describe('late cash-return attestation', () => {
   });
 
   test.each([
+    ['payment method contradicts cash group and order', { payment: { ...job().payment, paymentMethod: 'card' } }],
+    ['payment group contradicts cash method and order', { payment: { ...job().payment, paymentGroup: 'card' } }],
+    ['gateway order contradicts cash method and group', { payment: { ...job().payment, gatewayOrderId: 'gateway_order_1' } }],
+    ['no cash indicator is present', { payment: { ...job().payment, paymentMethod: null, paymentGroup: null, gatewayOrderId: null } }]
+  ])('rejects conflicting or absent cash indicator: %s', async (_label, override) => {
+    tx.printJob.findUnique.mockResolvedValueOnce({ ...job(), ...override });
+    await expect(recordLateCashReturnAttestation(input())).rejects.toMatchObject({ statusCode: 409 });
+    expect(tx.activityLog.create).not.toHaveBeenCalled();
+  });
+
+  test.each([
     ['wrong amount', { payment: { ...job().payment, amount: 3 } }],
     ['wrong payment method', { payment: { ...job().payment, paymentMethod: 'card', paymentGroup: 'card', gatewayOrderId: 'gateway_order_1' } }],
     ['wrong payment mode', { paymentMode: 'ONLINE' }],
