@@ -28,11 +28,27 @@ describe('printer machine placeholder visibility', () => {
     expect(isPlaceholderMachine({ ...emptyOfflineMachine, isOnline: true })).toBe(false);
   });
 
-  it('keeps a machine visible when it has an active physical printer, even before its QR is generated', () => {
+  it('keeps a machine visible when it has an approved physical printer and exact Windows queue mapping', () => {
     expect(isPlaceholderMachine({
       ...emptyOfflineMachine,
-      printerDevices: [{ id: 'device-1', status: 'ACTIVE' }]
+      printerDevices: [{
+        id: 'device-1',
+        status: 'ACTIVE',
+        approvedAt: '2026-12-09T10:00:00.000Z',
+        windowsPrinterName: 'EPSON L6460 Series'
+      }]
     })).toBe(false);
+  });
+
+  it('does not treat an ACTIVE but unapproved or unbound placeholder child as a physical printer', () => {
+    expect(isPlaceholderMachine({
+      ...emptyOfflineMachine,
+      printerDevices: [{ id: 'device-unapproved', status: 'ACTIVE', approvedAt: null, windowsPrinterName: null }]
+    })).toBe(true);
+    expect(isPlaceholderMachine({
+      ...emptyOfflineMachine,
+      printerDevices: [{ id: 'device-no-queue', status: 'ACTIVE', approvedAt: '2026-12-09T10:00:00.000Z', windowsPrinterName: '  ' }]
+    })).toBe(true);
   });
 
   it('keeps a machine visible when it has an active legacy or device QR', () => {

@@ -4,9 +4,18 @@ const hasConfiguredValue = (value) => {
   return Boolean(normalized) && !['unknown', 'n/a', 'na', 'not reported', 'not set', 'to be confirmed'].includes(normalized);
 };
 
-// A stale heartbeat or revoked QR in the ledger is history, not current operation.
-// Keep a machine visible when it has a live Agent, an active physical printer,
-// or an active permanent QR. Suspended machines remain visible for administration.
+const hasApprovedPhysicalDevice = (devices) => (
+  Array.isArray(devices) && devices.some((device) => (
+    device?.status === 'ACTIVE'
+    && Boolean(device.approvedAt)
+    && typeof device.windowsPrinterName === 'string'
+    && device.windowsPrinterName.trim().length > 0
+  ))
+);
+
+// Historical heartbeats/revoked QRs are not live operation. A physical child
+// printer keeps its Machine visible only after explicit approval and an exact
+// Windows queue binding, matching the backend's QR/dispatch authorization gate.
 export const isPlaceholderMachine = (
   machine,
   { hasActiveQr = false, hasActiveDeviceQr = false } = {}
@@ -16,7 +25,7 @@ export const isPlaceholderMachine = (
   const hasOperationalEvidence = Boolean(
     machine.isOnline === true ||
     machine.agentOnline === true ||
-    (Array.isArray(machine.printerDevices) && machine.printerDevices.some((device) => device?.status === 'ACTIVE'))
+    hasApprovedPhysicalDevice(machine.printerDevices)
   );
 
   return !hasConfiguredValue(machine.printerModel)
