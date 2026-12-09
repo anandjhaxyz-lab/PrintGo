@@ -41,6 +41,7 @@ import {
   getMachineIdsWithActiveDeviceQr,
   shouldShowLegacyCounterQr
 } from '../../../utils/printerQrVisibility';
+import { isPlaceholderMachine } from '../../../utils/printerMachineVisibility';
 
 const API_URL = import.meta.env.VITE_API_URL || '';
 
@@ -70,6 +71,7 @@ export const PrintersView = ({
   const [globalSuccess, setGlobalSuccess] = useState('');
   const [machinesWithActiveDeviceQr, setMachinesWithActiveDeviceQr] = useState(() => new Set());
   const [fleetRefreshKey, setFleetRefreshKey] = useState(0);
+  const [showArchivedMachines, setShowArchivedMachines] = useState(false);
   const [isProvisionOpen, setIsProvisionOpen] = useState(false);
   const [isProvisionSubmitting, setIsProvisionSubmitting] = useState(false);
   const [provisionError, setProvisionError] = useState('');
@@ -86,6 +88,16 @@ export const PrintersView = ({
     setMachinesWithActiveDeviceQr(getMachineIdsWithActiveDeviceQr(devices));
   }, []);
 
+  const archivedMachines = machines.filter((machine) => isPlaceholderMachine(machine, {
+    hasQrHistory: Boolean(machineQrData[machine.id]?.totalCount > 0),
+    hasActiveDeviceQr: machinesWithActiveDeviceQr.has(machine.id)
+  }));
+  const visibleMachines = showArchivedMachines
+    ? machines
+    : machines.filter((machine) => !isPlaceholderMachine(machine, {
+        hasQrHistory: Boolean(machineQrData[machine.id]?.totalCount > 0),
+        hasActiveDeviceQr: machinesWithActiveDeviceQr.has(machine.id)
+      }));
   // Modals state
   const [previewState, setPreviewState] = useState({ isOpen: false, qr: null, machine: null });
   const [flyerState, setFlyerState] = useState({ isOpen: false, qr: null, machine: null });
@@ -444,6 +456,17 @@ export const PrintersView = ({
               <Plus size={14} /> Provision Machine
             </button>
           )}
+          {archivedMachines.length > 0 && (
+            <button
+              type="button"
+              aria-expanded={showArchivedMachines}
+              onClick={() => setShowArchivedMachines((visible) => !visible)}
+              className="btn"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '0.75rem', fontWeight: 600, padding: '6px 12px' }}
+            >
+              <History size={13} /> {showArchivedMachines ? 'Hide archived' : 'Show archived (' + archivedMachines.length + ')'}
+            </button>
+          )}
           <button
             type="button"
             onClick={async () => {
@@ -472,8 +495,9 @@ export const PrintersView = ({
 
       {/* Live Fleet Overview Cards */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: '1rem', marginBottom: '1.5rem' }}>
-        {machines && machines.length > 0 ? (
-          machines.map(machine => {
+        {visibleMachines.length > 0 ? (
+          visibleMachines.map(machine => {
+            const isArchivedPlaceholder = isPlaceholderMachine(machine, { hasQrHistory: Boolean(machineQrData[machine.id]?.totalCount > 0), hasActiveDeviceQr: machinesWithActiveDeviceQr.has(machine.id) });
             const isOnline = machine.isOnline === true;
             const latestStatus = machine.printerStatuses?.[0];
             const paperDisplay = latestStatus?.paperStatus
@@ -548,7 +572,7 @@ export const PrintersView = ({
                       color: isOnline ? '#059669' : '#dc2626'
                     }}>
                       {isOnline ? <Wifi size={12} /> : <WifiOff size={12} />}
-                      {isOnline ? 'ONLINE' : (machine.hardwareStatus ? machine.hardwareStatus.replace('_', ' ') : 'OFFLINE')}
+                      {isArchivedPlaceholder ? 'ARCHIVED PLACEHOLDER' : isOnline ? 'ONLINE' : (machine.hardwareStatus ? machine.hardwareStatus.replace('_', ' ') : 'OFFLINE')}
                     </span>
                   </div>
 
@@ -1056,7 +1080,7 @@ export const PrintersView = ({
             );
           })
         ) : (
-          <p style={{ color: '#94a3b8' }}>No kiosks or printers registered.</p>
+          <p style={{ color: '#94a3b8' }}>{archivedMachines.length > 0 ? 'No active printer machines are currently visible. Show archived to review inactive placeholder records.' : 'No kiosks or printers registered.'}</p>
         )}
       </div>
 
