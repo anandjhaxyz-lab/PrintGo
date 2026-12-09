@@ -1,5 +1,7 @@
 require('dotenv').config();
 const { io } = require('socket.io-client');
+const { buildSocketClientOptions } = require('./src/socketClientConfig');
+const { monitorEventLoopDelay } = require('perf_hooks');
 const axios = require('axios');
 const fs = require('fs');
 const path = require('path');
@@ -106,10 +108,34 @@ if (!fs.existsSync(tempDir)) {
   fs.mkdirSync(tempDir);
 }
 
-const socket = io(BACKEND_URL, { 
-  transports: ['websocket'],
-  auth: { machineKey: MACHINE_KEY }
+const socket = io(BACKEND_URL, buildSocketClientOptions(MACHINE_KEY));
+const socketManager = socket.io;
+
+// Manager-level diagnostics distinguish initial failures from reconnect cycles.
+socketManager?.on('reconnect_attempt', (attempt) => {
+  console.warn('[SOCKET] Reconnect attempt ' + attempt + '; transport=' + (socket.io?.engine?.transport?.name || 'pending') + '.');
 });
+socketManager?.on('reconnect', (attempt) => {
+  console.info('[SOCKET] Reconnected after ' + attempt + ' attempt(s).');
+});
+socketManager?.on('reconnect_error', (error) => {
+  console.warn('[SOCKET] Reconnect error (type=' + (error?.type || 'unknown') + ').');
+});
+socketManager?.on('reconnect_failed', () => {
+  console.error('[SOCKET] Reconnect attempts exhausted; manager stopped retrying.');
+});
+
+// Record unusually long local event-loop stalls without logging job or credential data.
+const eventLoopDelayMonitor = monitorEventLoopDelay({ resolution: 50 });
+eventLoopDelayMonitor.enable();
+const eventLoopDelayLogTimer = setInterval(() => {
+  const maxDelayMs = eventLoopDelayMonitor.max / 1e6;
+  if (maxDelayMs >= 1000) {
+    console.warn('[HEALTH] Event-loop delay spike observed (max=' + maxDelayMs.toFixed(1) + 'ms over last minute).');
+  }
+  eventLoopDelayMonitor.reset();
+}, 60000);
+eventLoopDelayLogTimer.unref();
 const dispatchAuthorizer = new PrinterDispatchAuthorizer(socket);
 
 // Persistent RSA Keypair for E2EE across restarts
@@ -201,6 +227,10 @@ const requestLatestPrinterRegistry = () => {
   return promise;
 };
 socket.on('connect', () => {
+  console.info('[SOCKET] Connected (socketId=' + socket.id + ', transport=' + (socket.io?.engine?.transport?.name || 'unknown') + ').');
+  socket.io?.engine?.once('upgrade', (transport) => {
+    console.info('[SOCKET] Transport upgraded to ' + (transport?.name || 'unknown') + '.');
+  });
   disposeCurrentFleetManager();
   console.log(`✅ Connected to cloud backend! (Socket ID: ${socket.id})`);
   fleetProtocolAccepted = false;
@@ -229,7 +259,7 @@ socket.on('connect', () => {
     } else {
       spoolerMonitor.checkPrinterStatus(socket);
     }
-  }, 30000); // every 30s
+  }, 60000); // every 60s; fleet status sweeps are throttled to one per minute.
 });
 
 socket.on('printer_registration_failed', (data) => {
@@ -320,6 +350,18 @@ socket.on('printer_device_registry', async (payload) => {
     }
 
     const approvedCount = fleet.filter((device) => device.canPrint).length;
+    for (const device of fleet) {
+      console.log(`[FLEET_DEVICE] ${JSON.stringify({
+        printerDeviceId: device.id,
+        displayName: device.displayName,
+        windowsPrinterName: device.windowsPrinterName,
+        status: device.status,
+        hasApprovalEvidence: Boolean(device.approvedAt),
+        availability: device.availability,
+        canPrint: device.canPrint,
+        reason: device.reason
+      })}`);
+    }
     console.log(`🖨️ Printer fleet synchronized: ${discoveredPrinters.length} Windows queue(s) discovered; ${approvedCount} approved device(s) have independent monitors.`);
 
     if (requestId) {
@@ -369,7 +411,8 @@ socket.on('machine_suspended', (data) => {
   process.exit(1);
 });
 
-socket.on('disconnect', () => {
+socket.on('disconnect', (reason) => {
+  console.warn('[SOCKET] Disconnected (reason=' + (reason || 'unknown') + ', reconnectEnabled=' + (socket.active ? 'yes' : 'no') + ', transport=' + (socket.io?.engine?.transport?.name || 'unknown') + ').');
   fleetProtocolAccepted = false;
   disposeCurrentFleetManager();
   fleetManager = null;
@@ -383,7 +426,7 @@ socket.on('disconnect', () => {
 });
 
 socket.on('connect_error', (err) => {
-  console.error(`🔌 Connection Error: ${err.message}`);
+  console.error('[SOCKET] Connection error (type=' + (err?.type || 'unknown') + ', code=' + (err?.code || 'n/a') + ').');
 });
 
 socket.on('ack_job_completed', ({ jobId }) => {
