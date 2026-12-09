@@ -64,7 +64,7 @@ describe('late cash-return attestation', () => {
     expect(new Date(result.attestedAt).getTime()).toBeGreaterThanOrEqual(before);
     expect(new Date(result.attestedAt).getTime()).toBeLessThanOrEqual(after);
     expect(tx.$queryRawUnsafe).toHaveBeenCalledWith(
-      'SELECT pg_advisory_xact_lock(hashtext($1))',
+      'SELECT pg_advisory_xact_lock(hashtext($1))::text AS lock_result',
       'late_cash_return_attestation_' + TARGET.printJobId
     );
     const payload = JSON.parse(tx.activityLog.create.mock.calls[0][0].data.details);

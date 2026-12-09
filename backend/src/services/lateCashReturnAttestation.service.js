@@ -52,7 +52,7 @@ const recordLateCashReturnAttestation = async ({
     if (typeof tx.$queryRawUnsafe !== 'function') {
       throw new AppError('Database advisory-lock support is required; attestation was not recorded', 503);
     }
-    await tx.$queryRawUnsafe('SELECT pg_advisory_xact_lock(hashtext($1))', lockKey);
+    await tx.$queryRawUnsafe('SELECT pg_advisory_xact_lock(hashtext($1))::text AS lock_result', lockKey);
 
     const job = await tx.printJob.findUnique({
       where: { shortId: TARGET.shortId },
@@ -147,7 +147,7 @@ const recordLateCashReturnAttestation = async ({
       attestedAt: attestedAt.toISOString(),
       activityLogId: activity.id
     };
-  }, { isolationLevel: 'Serializable' });
+  }, { isolationLevel: 'ReadCommitted' });
 };
 
 module.exports = { ACTION, TARGET, recordLateCashReturnAttestation };
