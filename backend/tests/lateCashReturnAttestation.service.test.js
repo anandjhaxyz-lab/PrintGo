@@ -130,4 +130,36 @@ describe('late cash-return attestation', () => {
       .rejects.toMatchObject({ statusCode: 400 });
     expect(prisma.$transaction).not.toHaveBeenCalled();
   });
+
+  test.each([
+    ['wrong amount', { payment: { ...job().payment, amount: 3 } }],
+    ['wrong payment method', { payment: { ...job().payment, paymentMethod: 'card', paymentGroup: 'card', gatewayOrderId: 'gateway_order_1' } }],
+    ['wrong payment mode', { paymentMode: 'ONLINE' }],
+    ['wrong payment status', { payment: { ...job().payment, status: 'FAILED' } }]
+  ])('rejects %s', async (_label, override) => {
+    tx.printJob.findUnique.mockResolvedValueOnce({ ...job(), ...override });
+    await expect(recordLateCashReturnAttestation(input())).rejects.toMatchObject({ statusCode: 409 });
+    expect(tx.activityLog.create).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['wrong reconciliation status', { status: 'RESOLVED' }],
+    ['wrong dispatch state', { dispatchState: 'DISPATCHED' }],
+    ['wrong payment link', { paymentId: 'different-payment' }],
+    ['missing cash-return evidence', { resolutionNotes: 'No evidence recorded.', details: '{}' }]
+  ])('rejects %s', async (_label, override) => {
+    tx.reconciliationRecord.findUnique.mockResolvedValueOnce({ ...reconciliation(), ...override });
+    await expect(recordLateCashReturnAttestation(input())).rejects.toMatchObject({ statusCode: 409 });
+    expect(tx.activityLog.create).not.toHaveBeenCalled();
+  });
+
+  test('propagates ActivityLog insert failure so the enclosing transaction rolls back', async () => {
+    const insertError = new Error('simulated insert failure');
+    tx.activityLog.create.mockRejectedValueOnce(insertError);
+    await expect(recordLateCashReturnAttestation(input())).rejects.toBe(insertError);
+    expect(tx.activityLog.create).toHaveBeenCalledTimes(1);
+    expect(tx.reconciliationRecord.update).toBeUndefined();
+    expect(tx.printJob.update).toBeUndefined();
+    expect(tx.payment?.update).toBeUndefined();
+  });
 });
