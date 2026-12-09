@@ -137,40 +137,72 @@ const getOverviewStats = async (user, query = {}) => {
       id: true,
       status: true,
       lastOnline: true,
+      printerModel: true,
+      connectionType: true,
       printerStatuses: {
         take: 1,
         orderBy: { timestamp: 'desc' }
       },
       printerDevices: {
-        where: { status: 'ACTIVE' },
+        where: {
+          status: 'ACTIVE',
+          approvedAt: { not: null },
+          windowsPrinterName: { not: null }
+        },
         select: {
           id: true,
           displayName: true,
           windowsPrinterName: true,
           status: true,
+          approvedAt: true,
           healthStatus: true,
           lastTelemetryAt: true,
           updatedAt: true
         }
+      },
+      printerQrs: {
+        where: { status: 'ACTIVE', printerDeviceId: null },
+        take: 1,
+        select: { id: true, status: true, printerDeviceId: true }
       }
     }
   });
 
   const machineIds = machines.map(m => m.id);
   const fleetReferenceTime = new Date();
-  const getActiveChildDevices = (machine) => (machine.printerDevices || [])
-    .filter(device => device && device.status === 'ACTIVE');
+  const hasConfiguredValue = (value) => {
+    if (typeof value !== 'string') return false;
+    const normalized = value.trim().toLowerCase();
+    return Boolean(normalized) && ![
+      'unknown', 'n/a', 'na', 'not reported', 'not set', 'to be confirmed'
+    ].includes(normalized);
+  };
+  const getApprovedChildDevices = (machine) => (machine.printerDevices || [])
+    .filter(device => (
+      device &&
+      device.status === 'ACTIVE' &&
+      Boolean(device.approvedAt) &&
+      typeof device.windowsPrinterName === 'string' &&
+      device.windowsPrinterName.trim().length > 0
+    ));
+  const hasLegacyPrinterIdentity = (machine) => (
+    hasConfiguredValue(machine.printerModel) ||
+    hasConfiguredValue(machine.connectionType) ||
+    (machine.printerQrs || []).some(qr => qr?.status === 'ACTIVE' && !qr.printerDeviceId)
+  );
 
-  // The overview card is a physical-printer fleet KPI. Multi-printer machines
-  // contribute one count per ACTIVE child device; legacy machines without
-  // active child devices retain the single-printer fallback.
+  // Count unique physical printer identities, not Machine rows. Approved
+  // child devices count individually; configured legacy machines or machines
+  // with an active machine-level QR retain the single-printer fallback.
+  // Empty/unconfigured placeholders do not inflate total or offline counts.
   const totalPrinters = machines.reduce((total, machine) => {
-    const childDevices = getActiveChildDevices(machine);
-    return total + (childDevices.length > 0 ? childDevices.length : 1);
+    const childDevices = getApprovedChildDevices(machine);
+    if (childDevices.length > 0) return total + childDevices.length;
+    return total + (hasLegacyPrinterIdentity(machine) ? 1 : 0);
   }, 0);
 
   const activePrinters = machines.reduce((active, machine) => {
-    const childDevices = getActiveChildDevices(machine);
+    const childDevices = getApprovedChildDevices(machine);
     if (childDevices.length > 0) {
       return active + childDevices.filter(device => {
         const availability = computePrinterAvailability(
@@ -182,6 +214,8 @@ const getOverviewStats = async (user, query = {}) => {
         return availability.isReady === true;
       }).length;
     }
+
+    if (!hasLegacyPrinterIdentity(machine)) return active;
 
     const legacyAvailability = computePrinterAvailability(
       machine,
