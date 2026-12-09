@@ -7,7 +7,7 @@ const { getPricingProfile, serializePublicPricingProfile } = require('./pricing.
 const { resolveCashfreeEnv } = require('../config/cashfree.config');
 const { isDemoPaymentPermitted, isDemoAccessCodeRequired } = require('../utils/demoPaymentGuard');
 const { DEFAULT_PAYMENT_MODE } = require('../constants/paymentModes');
-const { getMachineAvailability } = require('./printerAvailability.service');
+const { getMachineAvailability, computePrinterAvailability } = require('./printerAvailability.service');
 const { isMultiPrinterDispatchEnabled } = require('../utils/multiPrinterDispatchPolicy');
 const isLegacyPlaceholderDevice = (device) => Boolean(
   device &&
@@ -825,31 +825,46 @@ const getPublicPrinterQrInfo = async (publicCode) => {
 
   if (qr.printerDevice && !legacyPlaceholderDevice) {
     lastTelemetryAt = qr.printerDevice.lastTelemetryAt ? qr.printerDevice.lastTelemetryAt.toISOString() : null;
-    const devHealth = qr.printerDevice.healthStatus || 'UNKNOWN';
     if (!availability || !availability.agentOnline) {
       hardwareStatus = 'AGENT_OFFLINE';
       isReady = false;
       statusMessage = 'Printer Agent Offline';
-    } else if (devHealth === 'ONLINE') {
-      hardwareStatus = 'ONLINE';
-      isReady = true;
-      statusMessage = 'Printer Ready';
-    } else if (devHealth === 'PAPER_OUT') {
-      hardwareStatus = 'PAPER_OUT';
-      isReady = false;
-      statusMessage = 'Out of Paper';
-    } else if (devHealth === 'JAMMED') {
-      hardwareStatus = 'JAMMED';
-      isReady = false;
-      statusMessage = 'Paper Jam';
-    } else if (devHealth === 'OFFLINE') {
-      hardwareStatus = 'OFFLINE';
-      isReady = false;
-      statusMessage = 'Physical Printer Offline';
     } else {
-      hardwareStatus = 'ERROR';
-      isReady = false;
-      statusMessage = 'Printer Error';
+      const readinessFromAvailability = Array.isArray(availability.deviceReadiness)
+        ? availability.deviceReadiness.find((d) => d && d.id === qr.printerDevice.id)
+        : null;
+      const evaluatedDevice = readinessFromAvailability || computePrinterAvailability(
+        { status: 'ACTIVE', lastOnline: new Date() },
+        null,
+        new Date(),
+        [qr.printerDevice]
+      )?.deviceReadiness?.[0];
+
+      if (!evaluatedDevice || evaluatedDevice.isStale) {
+        hardwareStatus = 'UNKNOWN';
+        isReady = false;
+        statusMessage = 'Printer Status Unavailable';
+      } else if (evaluatedDevice.status === 'ONLINE' && evaluatedDevice.isReady === true) {
+        hardwareStatus = 'ONLINE';
+        isReady = true;
+        statusMessage = 'Printer Ready';
+      } else if (evaluatedDevice.status === 'PAPER_OUT') {
+        hardwareStatus = 'PAPER_OUT';
+        isReady = false;
+        statusMessage = 'Out of Paper';
+      } else if (evaluatedDevice.status === 'JAMMED') {
+        hardwareStatus = 'JAMMED';
+        isReady = false;
+        statusMessage = 'Paper Jam';
+      } else if (evaluatedDevice.status === 'PRINTER_DISCONNECTED') {
+        hardwareStatus = 'PRINTER_DISCONNECTED';
+        isReady = false;
+        statusMessage = 'Physical Printer Offline';
+      } else {
+        hardwareStatus = 'ERROR';
+        isReady = false;
+        statusMessage = 'Printer Error';
+      }
     }
   } else if (!qr.printerDeviceId && prisma.printerDevice) {
     // Machine-level QR: resolve the machine's sole eligible active default device
