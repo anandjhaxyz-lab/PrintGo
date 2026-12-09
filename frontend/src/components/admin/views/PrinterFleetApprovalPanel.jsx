@@ -59,6 +59,7 @@ export const PrinterFleetApprovalPanel = ({ currentUser, printerDeviceStatuses =
   const [discoveries, setDiscoveries] = useState([]);
   const [devices, setDevices] = useState([]);
   const [showPendingDiscoveries, setShowPendingDiscoveries] = useState(false);
+  const [showDisabledDevices, setShowDisabledDevices] = useState(false);
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState(null);
   const [error, setError] = useState('');
@@ -67,6 +68,10 @@ export const PrinterFleetApprovalPanel = ({ currentUser, printerDeviceStatuses =
   const [telemetryClockMs, setTelemetryClockMs] = useState(() => Date.now());
 
   const canApprove = ['SUPERADMIN', 'FRANCHISEE'].includes(currentUser?.role);
+  const disabledDevices = devices.filter((device) => device?.status === 'DISABLED');
+  const visibleDevices = showDisabledDevices
+    ? devices
+    : devices.filter((device) => device?.status !== 'DISABLED');
 
   const loadFleet = useCallback(async () => {
     setLoading(true);
@@ -420,13 +425,25 @@ export const PrinterFleetApprovalPanel = ({ currentUser, printerDeviceStatuses =
       </div>
 
       <div style={{ marginTop: '1.25rem', paddingTop: '1rem', borderTop: '1px solid #e2e8f0' }}>
-        <h4 style={{ margin: '0 0 0.55rem', fontSize: '0.82rem', color: '#0f172a' }}>Registered physical printers ({devices.length})</h4>
-        {devices.length === 0 ? (
-          <p style={{ color: '#64748b', fontSize: '0.78rem' }}>Approved printers will appear here. Each one can have its own permanent customer QR.</p>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap', marginBottom: '0.55rem' }}>
+          <h4 style={{ margin: 0, fontSize: '0.82rem', color: '#0f172a' }}>Registered physical printers ({visibleDevices.length})</h4>
+          {disabledDevices.length > 0 && (
+            <button
+              type="button"
+              aria-expanded={showDisabledDevices}
+              onClick={() => setShowDisabledDevices((visible) => !visible)}
+              style={{ border: '1px solid #cbd5e1', background: '#fff', color: '#475569', borderRadius: '8px', padding: '6px 9px', fontSize: '0.7rem', fontWeight: 700, cursor: 'pointer' }}
+            >
+              {showDisabledDevices ? 'Hide disabled' : 'Show disabled (' + disabledDevices.length + ')'}
+            </button>
+          )}
+        </div>
+        {visibleDevices.length === 0 ? (
+          <p style={{ color: '#64748b', fontSize: '0.78rem' }}>{disabledDevices.length > 0 ? 'All registered printers are disabled. Show disabled printers to review or re-enable them.' : 'Approved printers will appear here. Each one can have its own permanent customer QR.'}</p>
         ) : (
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '0.75rem' }}>
-            {devices.map((device) => (
-              <article key={device.id} style={{ border: '1px solid #dbeafe', borderRadius: '10px', padding: '0.85rem', minWidth: 0 }}>
+            {visibleDevices.map((device) => (
+              <article key={device.id} style={{ border: device.status === 'DISABLED' ? '1px solid #cbd5e1' : '1px solid #dbeafe', borderRadius: '10px', padding: '0.85rem', minWidth: 0, background: device.status === 'DISABLED' ? '#f8fafc' : '#fff' }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem' }}>
                   <strong style={{ color: '#0f172a', fontSize: '0.85rem' }}>{device.displayName}</strong>
                   <span style={{
