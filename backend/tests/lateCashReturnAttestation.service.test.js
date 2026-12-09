@@ -15,6 +15,7 @@ const job = () => ({
     status: 'SUCCESS',
     amount: 2,
     currency: 'INR',
+    type: 'PRINT_JOB',
     paymentMethod: 'cash',
     paymentGroup: 'cash',
     gatewayOrderId: 'cash_order_e55f09cc'
@@ -27,7 +28,7 @@ const reconciliation = () => ({
   status: 'MANUAL_REVIEW_REQUIRED',
   resolved: true,
   dispatchState: 'NOT_DISPATCHED',
-  resolutionNotes: 'Customer confirmed to have received ₹2 cash refund at the counter. No Cashfree refund required. Physical print was not dispatched.',
+  resolutionNotes: 'Customer confirmed to have received 2 cash refund at the counter. No Cashfree refund required. Physical print was not dispatched.',
   details: JSON.stringify({ message: 'Cash was collected at counter; verify whether the customer has received physical cash return.' })
 });
 
@@ -102,6 +103,18 @@ describe('late cash-return attestation', () => {
 
   test('rejects when the attestation already exists', async () => {
     tx.activityLog.findFirst.mockResolvedValue({ id: 'existing-event' });
+    await expect(recordLateCashReturnAttestation(input())).rejects.toMatchObject({ statusCode: 409 });
+    expect(tx.activityLog.create).not.toHaveBeenCalled();
+  });
+
+  test('rejects a non-PRINT_JOB payment type', async () => {
+    tx.printJob.findUnique.mockResolvedValueOnce({ ...job(), payment: { ...job().payment, type: 'OTHER' } });
+    await expect(recordLateCashReturnAttestation(input())).rejects.toMatchObject({ statusCode: 409 });
+    expect(tx.activityLog.create).not.toHaveBeenCalled();
+  });
+
+  test('rejects missing or non-INR currency instead of assuming INR', async () => {
+    tx.printJob.findUnique.mockResolvedValueOnce({ ...job(), payment: { ...job().payment, currency: null } });
     await expect(recordLateCashReturnAttestation(input())).rejects.toMatchObject({ statusCode: 409 });
     expect(tx.activityLog.create).not.toHaveBeenCalled();
   });

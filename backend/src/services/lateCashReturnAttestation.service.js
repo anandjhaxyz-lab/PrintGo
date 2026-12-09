@@ -67,7 +67,8 @@ const recordLateCashReturnAttestation = async ({
       job.payment.id !== TARGET.paymentId ||
       job.payment.status !== 'SUCCESS' ||
       Number(job.payment.amount) !== TARGET.amount ||
-      (job.payment.currency || 'INR') !== TARGET.currency ||
+      job.payment.type !== 'PRINT_JOB' ||
+      job.payment.currency !== TARGET.currency ||
       !(String(job.paymentMethod || job.payment.paymentMethod || '').toLowerCase() === 'cash' ||
         String(job.payment.paymentGroup || '').toLowerCase() === 'cash' ||
         String(job.payment.gatewayOrderId || '').toLowerCase().startsWith('cash_order_')) ||
@@ -93,7 +94,7 @@ const recordLateCashReturnAttestation = async ({
 
     const originalDetails = parseDetails(reconciliation.details);
     const originalNotes = String(reconciliation.resolutionNotes || '');
-    const notesConfirmReturn = /customer confirmed to have received\s*₹?\s*2\s*cash refund at the counter/i.test(originalNotes);
+    const notesConfirmReturn = /customer confirmed to have received\s*[^0-9\s]?\s*2\s*cash refund at the counter/i.test(originalNotes);
     const detailsConfirmReturn = originalDetails.physicalCashReturned === true ||
       /cash refund at the counter/i.test(String(originalDetails.message || ''));
     if (!notesConfirmReturn && !detailsConfirmReturn) {
