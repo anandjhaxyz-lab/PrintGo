@@ -16,11 +16,12 @@ const hasApprovedPhysicalDevice = (devices) => (
 // Historical heartbeats/revoked QRs are not live operation. A physical child
 // printer keeps its Machine visible only after explicit approval and an exact
 // Windows queue binding, matching the backend's QR/dispatch authorization gate.
+// Empty suspended placeholders remain recoverable through the archived view.
 export const isPlaceholderMachine = (
   machine,
   { hasActiveQr = false, hasActiveDeviceQr = false } = {}
 ) => {
-  if (!machine || machine.status === 'SUSPENDED') return false;
+  if (!machine) return false;
 
   const hasOperationalEvidence = Boolean(
     machine.isOnline === true ||

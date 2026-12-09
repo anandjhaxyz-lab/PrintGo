@@ -61,7 +61,27 @@ describe('printer machine placeholder visibility', () => {
     expect(isPlaceholderMachine({ ...emptyOfflineMachine, printerModel: 'Epson L6460' })).toBe(false);
   });
 
-  it('keeps suspended machines visible for administration', () => {
-    expect(isPlaceholderMachine({ ...emptyOfflineMachine, status: 'SUSPENDED' })).toBe(false);
+  it('archives a suspended placeholder with no current printer identity', () => {
+    expect(isPlaceholderMachine({ ...emptyOfflineMachine, status: 'SUSPENDED' })).toBe(true);
+  });
+
+  it('keeps a suspended machine visible when it has an approved physical printer', () => {
+    expect(isPlaceholderMachine({
+      ...emptyOfflineMachine,
+      status: 'SUSPENDED',
+      printerDevices: [{
+        id: 'device-suspended',
+        status: 'ACTIVE',
+        approvedAt: '2026-12-09T10:00:00.000Z',
+        windowsPrinterName: 'EPSON L6460 Series'
+      }]
+    })).toBe(false);
+  });
+
+  it('keeps a suspended machine visible when it has an active QR identity', () => {
+    expect(isPlaceholderMachine(
+      { ...emptyOfflineMachine, status: 'SUSPENDED' },
+      { hasActiveQr: true }
+    )).toBe(false);
   });
 });
