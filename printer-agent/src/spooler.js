@@ -8,7 +8,7 @@ function encodePowerShellValue(value) {
 
 function buildPrinterStatusCommand(printerName) {
   const encodedName = encodePowerShellValue(printerName);
-  return `$ErrorActionPreference = 'Stop'; $printerName = [System.Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('${encodedName}')); $printer = Get-CimInstance -ClassName Win32_Printer -ErrorAction Stop | Where-Object { $_.Name -eq $printerName } | Select-Object -First 1 PrinterStatus, ExtendedPrinterStatus, DetectedErrorState, ExtendedDetectedErrorState, WorkOffline, PortName; if ($null -ne $printer) { $printer | ConvertTo-Json -Compress }`;
+  return `$ErrorActionPreference = 'Stop'; $printerName = [System.Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('${encodedName}')); $escapedName = $printerName.Replace("'", "''"); $filter = "Name = '$escapedName'"; $printer = Get-CimInstance -ClassName Win32_Printer -Filter $filter -ErrorAction Stop | Select-Object -First 1 PrinterStatus, ExtendedPrinterStatus, DetectedErrorState, ExtendedDetectedErrorState, WorkOffline, PortName; if ($null -ne $printer) { $printer | ConvertTo-Json -Compress }`;
 }
 
 function sanitizeDiagnosticText(value, maxLength = 400) {
@@ -107,7 +107,7 @@ class SpoolerMonitor {
         'Bypass',
         '-Command',
         buildPrinterStatusCommand(this.printerName)
-      ], { timeout: 30000, maxBuffer: 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
+      ], { timeout: 10000, maxBuffer: 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
         this.isCheckingStatus = false;
         if (error) {
           const diagnostics = buildProcessErrorDiagnostics(error, stderr);
@@ -178,7 +178,7 @@ class SpoolerMonitor {
           errorMessage = 'Paper Jam';
         }
 
-        this.emitStatus(socket, isError, errorMessage, connectionType);
+        this.emitStatus(socket, isError, errorMessage, connectionType, readiness.isWarning);
       });
     } else {
       // Linux CUPS
@@ -226,15 +226,19 @@ class SpoolerMonitor {
     }
   }
 
-  emitStatus(socket, isError, errorMessage, connectionType = this.connectionType || 'Unknown') {
+  emitStatus(socket, isError, errorMessage, connectionType = this.connectionType || 'Unknown', isWarning = false) {
     const totalMem = os.totalmem();
     const freeMem = os.freemem();
     const memoryUsage = ((totalMem - freeMem) / totalMem * 100).toFixed(2);
     const uptime = os.uptime();
+    // Bound and sanitize Windows/PowerShell diagnostics before sending telemetry.
+    const safeErrorMessage = sanitizeDiagnosticText(errorMessage, 128);
 
     socket.emit('printer_status_update', {
       isError,
-      errorMessage,
+      isWarning: Boolean(isWarning) && !isError,
+      warningMessage: isWarning && !isError ? safeErrorMessage : '',
+      errorMessage: safeErrorMessage,
       printerName: this.printerName,
       ...(this.printerDeviceId ? { printerDeviceId: this.printerDeviceId } : {}),
       connectionType,
