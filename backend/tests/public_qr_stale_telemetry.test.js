@@ -27,13 +27,16 @@ describe('getPublicPrinterQrInfo child-device telemetry readiness', () => {
     agentLastOnline,
     deviceHealthStatus,
     deviceLastTelemetryAt,
+    devicePrinterModel = 'EPSON L6460 Series',
+    deviceDriverName = 'EPSON L6460 Series',
     machineStatus = 'ACTIVE',
   }) {
     const device = {
       id: deviceId,
       machineId,
       displayName: 'Epson L6460 Series',
-      printerModel: 'EPSON L6460 Series',
+      printerModel: devicePrinterModel,
+      driverName: deviceDriverName,
       windowsPrinterName: 'EPSON L6460 Series',
       status: 'ACTIVE',
       approvedAt: new Date('2026-12-01T00:00:00Z'),
@@ -173,6 +176,33 @@ describe('getPublicPrinterQrInfo child-device telemetry readiness', () => {
     expect(result.printer.statusMessage).toBe('Printer Error');
   });
 
+  test('9. Device driverName is used before machine-level printerModel fallback', async () => {
+    const now = new Date();
+    setupQrAndMachine({
+      agentLastOnline: new Date(now.getTime() - 10_000),
+      deviceHealthStatus: 'ONLINE',
+      deviceLastTelemetryAt: new Date(now.getTime() - 15_000),
+      devicePrinterModel: null,
+      deviceDriverName: 'HP LaserJet Professional M1136 MFP',
+    });
+
+    const result = await getPublicPrinterQrInfo(publicCode);
+    expect(result.printer.model).toBe('HP LaserJet Professional M1136 MFP');
+  });
+
+  test('10. Explicit device printerModel takes precedence over device driverName', async () => {
+    const now = new Date();
+    setupQrAndMachine({
+      agentLastOnline: new Date(now.getTime() - 10_000),
+      deviceHealthStatus: 'ONLINE',
+      deviceLastTelemetryAt: new Date(now.getTime() - 15_000),
+      devicePrinterModel: 'Canon imageCLASS MF3010',
+      deviceDriverName: 'Canon Generic Plus UFR II',
+    });
+
+    const result = await getPublicPrinterQrInfo(publicCode);
+    expect(result.printer.model).toBe('Canon imageCLASS MF3010');
+  });
   test('8. Missing telemetry timestamp fails closed to UNKNOWN / Printer Status Unavailable', async () => {
     const now = new Date();
     setupQrAndMachine({

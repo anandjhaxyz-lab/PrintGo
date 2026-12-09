@@ -771,6 +771,7 @@ const getPublicPrinterQrInfo = async (publicCode) => {
           machineId: true,
           displayName: true,
           printerModel: true,
+          driverName: true,
           windowsPrinterName: true,
           status: true,
           approvedAt: true,
@@ -821,7 +822,7 @@ const getPublicPrinterQrInfo = async (publicCode) => {
   let lastTelemetryAt = null;
   let resolvedDeviceId = qr.printerDevice && !legacyPlaceholderDevice ? qr.printerDevice.id : null;
   let resolvedDeviceHealth = qr.printerDevice && !legacyPlaceholderDevice ? qr.printerDevice.healthStatus : null;
-  let resolvedPrinterModel = qr.printerDevice?.printerModel || qr.machine.printerModel || 'Unknown';
+  let resolvedPrinterModel = qr.printerDevice?.printerModel || qr.printerDevice?.driverName || qr.machine.printerModel || 'Unknown';
 
   if (qr.printerDevice && !legacyPlaceholderDevice) {
     lastTelemetryAt = qr.printerDevice.lastTelemetryAt ? qr.printerDevice.lastTelemetryAt.toISOString() : null;
