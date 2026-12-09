@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import { io } from 'socket.io-client';
@@ -7,6 +7,7 @@ import {
   updatePrinterDeviceStatusFromSocketEvent,
   appendPrinterDeviceTelemetryHistory
 } from '../utils/printerDeviceTelemetry';
+import { getApiUrl } from '../utils/apiConfig';
 import { AdminSidebar } from '../components/admin/AdminSidebar';
 import { AdminTopbar } from '../components/admin/AdminTopbar';
 
@@ -25,7 +26,7 @@ import { ShopOperatorsView } from '../components/admin/views/ShopOperatorsView';
 import { ReportsView } from '../components/admin/views/ReportsView';
 import { AuditLogsView } from '../components/admin/views/AuditLogsView';
 
-const API_URL = import.meta.env.VITE_API_URL || '';
+const API_URL = getApiUrl();
 const ADMIN_TABS = new Set([
   'overview', 'jobs', 'printers', 'customers', 'payments', 'refunds',
   'invoices', 'pricing', 'advertisements', 'reconciliation', 'shop', 'reports', 'audit'
@@ -92,6 +93,24 @@ const AdminDashboard = () => {
   const [period, setPeriod] = useState('30d');
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [printersRefreshKey, setPrintersRefreshKey] = useState(0);
+  const isMountedRef = useRef(true);
+  const currentTabRef = useRef(currentTab);
+  const dashboardRequestSeqRef = useRef(0);
+  const inFlightDashboardRef = useRef(null);
+  const inFlightDashboardPeriodRef = useRef(null);
+  const inFlightDashboardSeqRef = useRef(0);
+
+  useLayoutEffect(() => {
+    currentTabRef.current = currentTab;
+  }, [currentTab]);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   // Authoritative Data States
   const [overviewStats, setOverviewStats] = useState(null);
@@ -169,103 +188,148 @@ const AdminDashboard = () => {
   };
 
   // Primary data loader
-  const loadDashboardData = async () => {
+  const loadDashboardData = useCallback(async ({ force = false, triggerPrintersRefresh = false } = {}) => {
     if (!isAuthenticated) return;
-    setIsRefreshing(true);
-    try {
-      const [
-        overviewRes,
-        chartsRes,
-        jobsRes,
-        machinesRes,
-        paymentsRes,
-        refundsRes,
-        invoicesRes,
-        creditNotesRes,
-        customersRes,
-        pricingRes,
-        reconciliationRes,
-        operatorsRes,
-        auditLogsRes
-      ] = await Promise.allSettled([
-        axios.get(`${API_URL}/api/admin/analytics/overview?period=${period}`),
-        axios.get(`${API_URL}/api/admin/analytics/sales-charts?period=${period}`),
-        axios.get(`${API_URL}/api/jobs`),
-        currentUser?.role === 'SUPERADMIN'
-          ? axios.get(`${API_URL}/api/admin/machines`)
-          : axios.get(`${API_URL}/api/machines/my-machines`),
-        axios.get(`${API_URL}/api/admin/payments`),
-        axios.get(`${API_URL}/api/admin/refunds`),
-        axios.get(`${API_URL}/api/admin/invoices`),
-        axios.get(`${API_URL}/api/admin/credit-notes`),
-        axios.get(`${API_URL}/api/admin/customers`),
-        axios.get(`${API_URL}/api/admin/pricing`),
-        axios.get(`${API_URL}/api/admin/reconciliation`),
-        axios.get(`${API_URL}/api/admin/operators`),
-        axios.get(`${API_URL}/api/admin/audit-logs`),
-      ]);
+    if (!force && inFlightDashboardRef.current && inFlightDashboardPeriodRef.current === period) {
+      return inFlightDashboardRef.current;
+    }
 
-      if (overviewRes.status === 'fulfilled' && overviewRes.value.data?.success) {
-        setOverviewStats(overviewRes.value.data.data);
-      }
-      if (chartsRes.status === 'fulfilled' && chartsRes.value.data?.success) {
-        setChartsData(chartsRes.value.data.data);
-      }
-      if (jobsRes.status === 'fulfilled' && jobsRes.value.data?.success) {
-        setJobs(jobsRes.value.data.jobs || []);
-      }
-      if (machinesRes.status === 'fulfilled') {
-        const list = machinesRes.value.data?.data?.machines || machinesRes.value.data?.machines || [];
-        if (Array.isArray(list)) {
-          setMachines(list);
+    const requestSeq = ++dashboardRequestSeqRef.current;
+    if (triggerPrintersRefresh && currentTabRef.current === 'printers') {
+      setPrintersRefreshKey((value) => value + 1);
+    }
+    setIsRefreshing(true);
+
+    const requestPromise = (async () => {
+      try {
+        const [
+          overviewRes,
+          chartsRes,
+          jobsRes,
+          machinesRes,
+          paymentsRes,
+          refundsRes,
+          invoicesRes,
+          creditNotesRes,
+          customersRes,
+          pricingRes,
+          reconciliationRes,
+          operatorsRes,
+          auditLogsRes
+        ] = await Promise.allSettled([
+          axios.get(`${API_URL}/api/admin/analytics/overview?period=${period}`),
+          axios.get(`${API_URL}/api/admin/analytics/sales-charts?period=${period}`),
+          axios.get(`${API_URL}/api/jobs`),
+          currentUser?.role === 'SUPERADMIN'
+            ? axios.get(`${API_URL}/api/admin/machines`)
+            : axios.get(`${API_URL}/api/machines/my-machines`),
+          axios.get(`${API_URL}/api/admin/payments`),
+          axios.get(`${API_URL}/api/admin/refunds`),
+          axios.get(`${API_URL}/api/admin/invoices`),
+          axios.get(`${API_URL}/api/admin/credit-notes`),
+          axios.get(`${API_URL}/api/admin/customers`),
+          axios.get(`${API_URL}/api/admin/pricing`),
+          axios.get(`${API_URL}/api/admin/reconciliation`),
+          axios.get(`${API_URL}/api/admin/operators`),
+          axios.get(`${API_URL}/api/admin/audit-logs`),
+        ]);
+
+        if (!isMountedRef.current || requestSeq !== dashboardRequestSeqRef.current) {
+          return;
+        }
+
+        if (overviewRes.status === 'fulfilled' && overviewRes.value.data?.success) {
+          setOverviewStats(overviewRes.value.data.data);
+        }
+        if (chartsRes.status === 'fulfilled' && chartsRes.value.data?.success) {
+          setChartsData(chartsRes.value.data.data);
+        }
+        if (jobsRes.status === 'fulfilled' && jobsRes.value.data?.success) {
+          setJobs(jobsRes.value.data.jobs || []);
+        }
+        if (machinesRes.status === 'fulfilled') {
+          const list = machinesRes.value.data?.data?.machines || machinesRes.value.data?.machines || [];
+          if (Array.isArray(list)) {
+            setMachines(list);
+          }
+        }
+        if (paymentsRes.status === 'fulfilled' && paymentsRes.value.data?.success) {
+          setPayments(paymentsRes.value.data.payments || []);
+        }
+        if (refundsRes.status === 'fulfilled' && refundsRes.value.data?.success) {
+          setRefunds(refundsRes.value.data.refunds || []);
+        }
+        if (invoicesRes.status === 'fulfilled' && invoicesRes.value.data?.success) {
+          setInvoices(invoicesRes.value.data.invoices || []);
+        }
+        if (creditNotesRes.status === 'fulfilled' && creditNotesRes.value.data?.success) {
+          setCreditNotes(creditNotesRes.value.data.creditNotes || []);
+        }
+        if (customersRes.status === 'fulfilled' && customersRes.value.data?.success) {
+          setCustomers(customersRes.value.data.customers || []);
+        }
+        if (pricingRes.status === 'fulfilled' && pricingRes.value.data?.data) {
+          setPricingProfiles(pricingRes.value.data.data.profiles || []);
+        }
+        if (reconciliationRes.status === 'fulfilled' && reconciliationRes.value.data?.success) {
+          setReconciliationRecords(reconciliationRes.value.data.records || []);
+        }
+        if (operatorsRes.status === 'fulfilled' && operatorsRes.value.data?.success) {
+          setOperators(operatorsRes.value.data.operators || []);
+        }
+        if (auditLogsRes.status === 'fulfilled' && auditLogsRes.value.data?.success) {
+          setAuditLogs(auditLogsRes.value.data.logs || []);
+        }
+
+        // Fetch companies if Superadmin
+        if (currentUser?.role === 'SUPERADMIN') {
+          const compRes = await axios.get(`${API_URL}/api/admin/companies`).catch(() => null);
+          if (isMountedRef.current && requestSeq === dashboardRequestSeqRef.current && compRes?.data?.data?.companies) {
+            setCompanies(compRes.data.data.companies);
+          }
+        }
+      } catch (err) {
+        if (isMountedRef.current && requestSeq === dashboardRequestSeqRef.current) {
+          console.error('Failed to load dashboard data:', err);
+        }
+      } finally {
+        if (inFlightDashboardSeqRef.current === requestSeq) {
+          inFlightDashboardRef.current = null;
+          inFlightDashboardPeriodRef.current = null;
+        }
+        if (isMountedRef.current && requestSeq === dashboardRequestSeqRef.current) {
+          setIsRefreshing(false);
         }
       }
-      if (paymentsRes.status === 'fulfilled' && paymentsRes.value.data?.success) {
-        setPayments(paymentsRes.value.data.payments || []);
-      }
-      if (refundsRes.status === 'fulfilled' && refundsRes.value.data?.success) {
-        setRefunds(refundsRes.value.data.refunds || []);
-      }
-      if (invoicesRes.status === 'fulfilled' && invoicesRes.value.data?.success) {
-        setInvoices(invoicesRes.value.data.invoices || []);
-      }
-      if (creditNotesRes.status === 'fulfilled' && creditNotesRes.value.data?.success) {
-        setCreditNotes(creditNotesRes.value.data.creditNotes || []);
-      }
-      if (customersRes.status === 'fulfilled' && customersRes.value.data?.success) {
-        setCustomers(customersRes.value.data.customers || []);
-      }
-      if (pricingRes.status === 'fulfilled' && pricingRes.value.data?.data) {
-        setPricingProfiles(pricingRes.value.data.data.profiles || []);
-      }
-      if (reconciliationRes.status === 'fulfilled' && reconciliationRes.value.data?.success) {
-        setReconciliationRecords(reconciliationRes.value.data.records || []);
-      }
-      if (operatorsRes.status === 'fulfilled' && operatorsRes.value.data?.success) {
-        setOperators(operatorsRes.value.data.operators || []);
-      }
-      if (auditLogsRes.status === 'fulfilled' && auditLogsRes.value.data?.success) {
-        setAuditLogs(auditLogsRes.value.data.logs || []);
-      }
+    })();
 
-      // Fetch companies if Superadmin
-      if (currentUser?.role === 'SUPERADMIN') {
-        const compRes = await axios.get(`${API_URL}/api/admin/companies`).catch(() => null);
-        if (compRes?.data?.data?.companies) setCompanies(compRes.data.data.companies);
-      }
-    } catch (err) {
-      console.error('Failed to load dashboard data:', err);
-    } finally {
-      setIsRefreshing(false);
-    }
-  };
+    inFlightDashboardRef.current = requestPromise;
+    inFlightDashboardPeriodRef.current = period;
+    inFlightDashboardSeqRef.current = requestSeq;
+    return requestPromise;
+  }, [isAuthenticated, period, currentUser?.role]);
+
+  const handleTopbarRefresh = useCallback(() => {
+    return loadDashboardData({ triggerPrintersRefresh: currentTabRef.current === 'printers' });
+  }, [loadDashboardData]);
+
+  const handlePrintersViewRefresh = useCallback((options = {}) => {
+    return loadDashboardData({
+      force: options?.force === true,
+      triggerPrintersRefresh: false
+    });
+  }, [loadDashboardData]);
+
+  const handleChildDataRefresh = useCallback(() => {
+    return loadDashboardData({ force: true, triggerPrintersRefresh: false });
+  }, [loadDashboardData]);
 
   // Re-fetch when authenticated or period changes
   useEffect(() => {
     if (isAuthenticated) {
-      loadDashboardData();
+      loadDashboardData({ force: true });
     }
-  }, [isAuthenticated, period]);
+  }, [isAuthenticated, period, loadDashboardData]);
 
   // Socket.IO Realtime integration
   useEffect(() => {
@@ -524,7 +588,10 @@ const AdminDashboard = () => {
           subtitle={header.subtitle}
           period={period}
           onPeriodChange={currentTab === 'overview' || currentTab === 'reports' ? setPeriod : null}
-          onRefresh={loadDashboardData}
+          onRefresh={handleTopbarRefresh}
+          refreshTitle={currentTab === 'printers'
+            ? 'Refresh dashboard overview, machines, counter QRs, and Multi-Printer Fleet'
+            : 'Refresh active dashboard data'}
           isRefreshing={isRefreshing}
           onToggleSidebar={() => setSidebarOpen(!sidebarOpen)}
           isLive={!printerStatus.isError}
@@ -536,7 +603,7 @@ const AdminDashboard = () => {
           )}
 
           {currentTab === 'jobs' && (
-            <JobsView jobs={jobs} machines={machines} onRefresh={loadDashboardData} />
+            <JobsView jobs={jobs} machines={machines} onRefresh={handleChildDataRefresh} />
           )}
 
           {currentTab === 'printers' && (
@@ -546,7 +613,8 @@ const AdminDashboard = () => {
               printerStatus={printerStatus}
               currentUser={currentUser}
               printerDeviceStatuses={printerDeviceStatuses}
-              onRefresh={loadDashboardData}
+              refreshKey={printersRefreshKey}
+              onRefresh={handlePrintersViewRefresh}
             />
           )}
 
@@ -555,7 +623,7 @@ const AdminDashboard = () => {
           )}
 
           {currentTab === 'payments' && (
-            <PaymentsView payments={payments} onRefresh={loadDashboardData} />
+            <PaymentsView payments={payments} onRefresh={handleChildDataRefresh} />
           )}
 
           {currentTab === 'refunds' && (
@@ -563,7 +631,7 @@ const AdminDashboard = () => {
           )}
 
           {currentTab === 'invoices' && (
-            <InvoicesView invoices={invoices} creditNotes={creditNotes} onRefresh={loadDashboardData} />
+            <InvoicesView invoices={invoices} creditNotes={creditNotes} onRefresh={handleChildDataRefresh} />
           )}
 
           {currentTab === 'pricing' && (

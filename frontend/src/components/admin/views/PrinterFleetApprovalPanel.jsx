@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import { QRCodeSVG } from 'qrcode.react';
 import { Printer, RefreshCw, CheckCircle2, AlertCircle, Clock, QrCode, Copy, X, ChevronDown } from 'lucide-react';
+import { getApiUrl } from '../../../utils/apiConfig';
 
-const API_URL = import.meta.env.VITE_API_URL || '';
+const API_URL = getApiUrl();
 const PRINTER_TELEMETRY_FRESHNESS_MS = 90_000;
 const PRINTER_TELEMETRY_CLOCK_SKEW_MS = 30_000;
 
@@ -66,6 +67,17 @@ export const PrinterFleetApprovalPanel = ({ currentUser, printerDeviceStatuses =
   const [success, setSuccess] = useState('');
   const [qrPreview, setQrPreview] = useState(null);
   const [telemetryClockMs, setTelemetryClockMs] = useState(() => Date.now());
+  const isMountedRef = useRef(true);
+  const fleetRequestSeqRef = useRef(0);
+  const inFlightFleetRef = useRef(null);
+  const inFlightFleetSeqRef = useRef(0);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const canApprove = ['SUPERADMIN', 'FRANCHISEE'].includes(currentUser?.role);
   const disabledDevices = devices.filter((device) => device?.status === 'DISABLED');
@@ -73,25 +85,48 @@ export const PrinterFleetApprovalPanel = ({ currentUser, printerDeviceStatuses =
     ? devices
     : devices.filter((device) => device?.status !== 'DISABLED');
 
-  const loadFleet = useCallback(async () => {
+  const loadFleet = useCallback(async (options = {}) => {
+    const force = options?.force === true;
+    if (!force && inFlightFleetRef.current) {
+      return inFlightFleetRef.current;
+    }
+
+    const requestSeq = ++fleetRequestSeqRef.current;
     setLoading(true);
     setError('');
-    try {
-      const [discoveryResponse, deviceResponse] = await Promise.all([
-        axios.get(`${API_URL}/api/admin/printer-discoveries`, { params: { limit: 100 } }),
-        axios.get(`${API_URL}/api/admin/printer-devices`, { params: { limit: 100 } })
-      ]);
-      setDiscoveries(discoveryResponse.data?.data?.discoveries || []);
-      const loadedDevices = deviceResponse.data?.data?.devices || [];
-      setDevices(loadedDevices);
-      if (typeof onDevicesLoaded === 'function') {
-        onDevicesLoaded(loadedDevices);
+
+    const requestPromise = (async () => {
+      try {
+        const [discoveryResponse, deviceResponse] = await Promise.all([
+          axios.get(`${API_URL}/api/admin/printer-discoveries`, { params: { limit: 100 } }),
+          axios.get(`${API_URL}/api/admin/printer-devices`, { params: { limit: 100 } })
+        ]);
+        if (!isMountedRef.current || requestSeq !== fleetRequestSeqRef.current) {
+          return;
+        }
+        setDiscoveries(discoveryResponse?.data?.data?.discoveries || []);
+        const loadedDevices = deviceResponse?.data?.data?.devices || [];
+        setDevices(loadedDevices);
+        if (typeof onDevicesLoaded === 'function') {
+          onDevicesLoaded(loadedDevices);
+        }
+      } catch (loadError) {
+        if (isMountedRef.current && requestSeq === fleetRequestSeqRef.current) {
+          setError(loadError.response?.data?.error || loadError.message || 'Could not load printer fleet information.');
+        }
+      } finally {
+        if (inFlightFleetSeqRef.current === requestSeq) {
+          inFlightFleetRef.current = null;
+        }
+        if (isMountedRef.current && requestSeq === fleetRequestSeqRef.current) {
+          setLoading(false);
+        }
       }
-    } catch (loadError) {
-      setError(loadError.response?.data?.error || loadError.message || 'Could not load printer fleet information.');
-    } finally {
-      setLoading(false);
-    }
+    })();
+
+    inFlightFleetRef.current = requestPromise;
+    inFlightFleetSeqRef.current = requestSeq;
+    return requestPromise;
   }, [onDevicesLoaded]);
 
   useEffect(() => {
@@ -131,7 +166,7 @@ export const PrinterFleetApprovalPanel = ({ currentUser, printerDeviceStatuses =
       );
       const registeredName = response.data?.data?.device?.displayName || displayName.trim();
       setSuccess(`${registeredName} approved and registered. You can now create its permanent customer QR.`);
-      await loadFleet();
+      await loadFleet({ force: true });
     } catch (approveError) {
       setError(approveError.response?.data?.error || approveError.message || 'Printer approval failed.');
     } finally {
@@ -164,7 +199,7 @@ export const PrinterFleetApprovalPanel = ({ currentUser, printerDeviceStatuses =
       if (!qr?.targetUrl) throw new Error('QR was created but the public target URL was not returned.');
       setQrPreview({ qr, device });
       setSuccess(`Permanent customer QR created for ${device.displayName}.`);
-      await loadFleet();
+      await loadFleet({ force: true });
     } catch (createError) {
       setError(createError.response?.data?.error || createError.message || 'Device QR creation failed.');
     } finally {
@@ -196,7 +231,7 @@ export const PrinterFleetApprovalPanel = ({ currentUser, printerDeviceStatuses =
         { reason: reason.trim() }
       );
       setSuccess(`${device.displayName} is now disabled. Its permanent QR remains assigned, but new print jobs are blocked.`);
-      await loadFleet();
+      await loadFleet({ force: true });
     } catch (disableError) {
       setError(disableError.response?.data?.error || disableError.message || 'Printer disable failed.');
     } finally {
@@ -226,7 +261,7 @@ export const PrinterFleetApprovalPanel = ({ currentUser, printerDeviceStatuses =
         { reason: reason.trim() }
       );
       setSuccess(`${device.displayName} is active again. Its existing permanent QR and device identity are unchanged.`);
-      await loadFleet();
+      await loadFleet({ force: true });
     } catch (enableError) {
       setError(enableError.response?.data?.error || enableError.message || 'Printer re-enable failed.');
     } finally {
@@ -279,7 +314,7 @@ export const PrinterFleetApprovalPanel = ({ currentUser, printerDeviceStatuses =
         { discoveryId: target.id, reason: reason.trim() }
       );
       setSuccess(`${device.displayName} now maps to ${target.windowsPrinterName}. Its physical device ID and permanent QR are unchanged.`);
-      await loadFleet();
+      await loadFleet({ force: true });
     } catch (remapError) {
       setError(remapError.response?.data?.error || remapError.message || 'Printer remapping failed.');
     } finally {
@@ -330,11 +365,12 @@ export const PrinterFleetApprovalPanel = ({ currentUser, printerDeviceStatuses =
         </div>
         <button
           type="button"
-          onClick={loadFleet}
+          onClick={() => loadFleet()}
           disabled={loading}
+          title="Refresh only discovered Windows queues and registered physical printers"
           style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '7px 11px', borderRadius: '8px', border: '1px solid #cbd5e1', background: '#fff', cursor: loading ? 'wait' : 'pointer' }}
         >
-          <RefreshCw size={14} /> Refresh
+          <RefreshCw size={14} className={loading ? 'animate-spin' : ''} /> Refresh Devices
         </button>
       </div>
 

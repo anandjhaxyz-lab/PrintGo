@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import axios from 'axios';
 import {
   Printer,
@@ -42,8 +42,9 @@ import {
   shouldShowLegacyCounterQr
 } from '../../../utils/printerQrVisibility';
 import { isPlaceholderMachine } from '../../../utils/printerMachineVisibility';
+import { getApiUrl } from '../../../utils/apiConfig';
 
-const API_URL = import.meta.env.VITE_API_URL || '';
+const API_URL = getApiUrl();
 
 /**
  * Normalizes backend error responses to prioritize descriptive server messages:
@@ -62,16 +63,30 @@ export const PrintersView = ({
   printerStatus,
   currentUser,
   printerDeviceStatuses = {},
+  refreshKey = 0,
   onRefresh
 }) => {
   // Dedicated QR state indexed by machineId
   const [machineQrData, setMachineQrData] = useState({});
   const [hasLoadedMachineQrData, setHasLoadedMachineQrData] = useState(false);
   const [isLoadingQrs, setIsLoadingQrs] = useState(false);
+  const [isRefreshingFleetStatus, setIsRefreshingFleetStatus] = useState(false);
   const [globalError, setGlobalError] = useState('');
   const [globalSuccess, setGlobalSuccess] = useState('');
   const [machinesWithActiveDeviceQr, setMachinesWithActiveDeviceQr] = useState(() => new Set());
-  const [fleetRefreshKey, setFleetRefreshKey] = useState(0);
+  const [localFleetRefreshKey, setLocalFleetRefreshKey] = useState(0);
+  const isMountedRef = useRef(true);
+  const qrRequestSeqRef = useRef(0);
+  const inFlightQrRef = useRef(null);
+  const inFlightQrSeqRef = useRef(0);
+  const inFlightFleetStatusRef = useRef(null);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
   const [showArchivedMachines, setShowArchivedMachines] = useState(false);
   const [isProvisionOpen, setIsProvisionOpen] = useState(false);
   const [isProvisionSubmitting, setIsProvisionSubmitting] = useState(false);
@@ -137,7 +152,7 @@ export const PrintersView = ({
       if (res.data?.success) {
         setGlobalSuccess(`Advertisements resumed for ${machine.name}`);
         setTimeout(() => setGlobalSuccess(''), 4000);
-        if (onRefresh) onRefresh();
+        if (onRefresh) onRefresh({ force: true });
       }
     } catch (err) {
       console.error('Failed to resume ads:', err);
@@ -162,44 +177,68 @@ export const PrintersView = ({
   }, [currentUser]);
 
   // Load all dedicated QRs
-  const loadPrinterQrs = useCallback(async () => {
+  const loadPrinterQrs = useCallback(async (options = {}) => {
+    const force = options?.force === true;
+    if (!force && inFlightQrRef.current) {
+      return inFlightQrRef.current;
+    }
+
+    const requestSeq = ++qrRequestSeqRef.current;
     setIsLoadingQrs(true);
-    try {
-      const res = await axios.get(`${API_URL}/api/admin/printer-qrs`, {
-        params: { limit: 100, legacyOnly: true }
-      });
 
-      if (res.data?.success && res.data.data?.qrs) {
-        const qrs = res.data.data.qrs;
-        const mapping = {};
-
-        // Group by machineId: pick active or latest
-        qrs.forEach((q) => {
-          if (!q.machineId) return;
-          if (!mapping[q.machineId]) {
-            mapping[q.machineId] = { activeQr: null, latestQr: q, totalCount: 0 };
-          }
-          mapping[q.machineId].totalCount += 1;
-          if (q.status === 'ACTIVE') {
-            mapping[q.machineId].activeQr = q;
-          }
+    const requestPromise = (async () => {
+      try {
+        const res = await axios.get(`${API_URL}/api/admin/printer-qrs`, {
+          params: { limit: 100, legacyOnly: true }
         });
 
-        setMachineQrData(mapping);
-        setHasLoadedMachineQrData(true);
+        if (!isMountedRef.current || requestSeq !== qrRequestSeqRef.current) {
+          return;
+        }
+
+        if (res?.data?.success && res.data.data?.qrs) {
+          const qrs = res.data.data.qrs;
+          const mapping = {};
+
+          // Group by machineId: pick active or latest
+          qrs.forEach((q) => {
+            if (!q.machineId) return;
+            if (!mapping[q.machineId]) {
+              mapping[q.machineId] = { activeQr: null, latestQr: q, totalCount: 0 };
+            }
+            mapping[q.machineId].totalCount += 1;
+            if (q.status === 'ACTIVE') {
+              mapping[q.machineId].activeQr = q;
+            }
+          });
+
+          setMachineQrData(mapping);
+          setHasLoadedMachineQrData(true);
+        }
+      } catch (err) {
+        if (isMountedRef.current && requestSeq === qrRequestSeqRef.current) {
+          setHasLoadedMachineQrData(false);
+          console.error('Failed to load printer QRs:', err);
+        }
+        // Suppress noisy UI error if not logged in or backend down
+      } finally {
+        if (inFlightQrSeqRef.current === requestSeq) {
+          inFlightQrRef.current = null;
+        }
+        if (isMountedRef.current && requestSeq === qrRequestSeqRef.current) {
+          setIsLoadingQrs(false);
+        }
       }
-    } catch (err) {
-      setHasLoadedMachineQrData(false);
-      console.error('Failed to load printer QRs:', err);
-      // Suppress noisy UI error if not logged in or backend down
-    } finally {
-      setIsLoadingQrs(false);
-    }
+    })();
+
+    inFlightQrRef.current = requestPromise;
+    inFlightQrSeqRef.current = requestSeq;
+    return requestPromise;
   }, []);
 
   useEffect(() => {
     loadPrinterQrs();
-  }, [loadPrinterQrs, machines]);
+  }, [loadPrinterQrs, refreshKey]);
 
   // Handle generating a new QR
   const handleGenerateConfirm = async (machineId, label) => {
@@ -216,7 +255,7 @@ export const PrintersView = ({
         setGenerateState({ isOpen: false, machine: null, isSubmitting: false, errorMsg: '' });
 
         // Reload and open preview directly
-        await loadPrinterQrs();
+        await loadPrinterQrs({ force: true });
         setPreviewState({ isOpen: true, qr: newQr, machine: generateState.machine });
       }
     } catch (err) {
@@ -240,7 +279,7 @@ export const PrintersView = ({
         setRotateState({ isOpen: false, qr: null, machine: null, isSubmitting: false, errorMsg: '' });
 
         // Reload and open preview for the newly generated active QR
-        await loadPrinterQrs();
+        await loadPrinterQrs({ force: true });
         setPreviewState({ isOpen: true, qr: rotatedQr, machine: rotateState.machine });
       }
     } catch (err) {
@@ -261,7 +300,7 @@ export const PrintersView = ({
         setGlobalSuccess(`Printer QR revoked successfully. Physical counter scans will be rejected.`);
         setRevokeState({ isOpen: false, qr: null, machine: null, isSubmitting: false, errorMsg: '' });
         setPreviewState({ isOpen: false, qr: null, machine: null });
-        await loadPrinterQrs();
+        await loadPrinterQrs({ force: true });
       }
     } catch (err) {
       const errMsg = extractErrorMessage(err, 'Failed to revoke printer QR');
@@ -304,8 +343,8 @@ export const PrintersView = ({
         machineKey: created.machineKey
       });
       setIsProvisionKeyCopied(false);
-      setFleetRefreshKey(value => value + 1);
-      if (typeof onRefresh === 'function') await onRefresh();
+      setLocalFleetRefreshKey(value => value + 1);
+      if (typeof onRefresh === 'function') await onRefresh({ force: true });
     } catch (err) {
       setProvisionError(extractErrorMessage(err, 'Machine provisioning failed.'));
     } finally {
@@ -363,12 +402,41 @@ export const PrintersView = ({
     }
   };
 
+  const handleRefreshFleetStatus = useCallback(() => {
+    if (inFlightFleetStatusRef.current) {
+      return inFlightFleetStatusRef.current;
+    }
+
+    setIsRefreshingFleetStatus(true);
+    setLocalFleetRefreshKey((value) => value + 1);
+
+    const refreshPromise = (async () => {
+      try {
+        const tasks = [loadPrinterQrs()];
+        if (typeof onRefresh === 'function') {
+          tasks.push(Promise.resolve(onRefresh()));
+        }
+        await Promise.all(tasks);
+      } finally {
+        inFlightFleetStatusRef.current = null;
+        if (isMountedRef.current) {
+          setIsRefreshingFleetStatus(false);
+        }
+      }
+    })();
+
+    inFlightFleetStatusRef.current = refreshPromise;
+    return refreshPromise;
+  }, [loadPrinterQrs, onRefresh]);
+
+  const combinedFleetRefreshKey = refreshKey + localFleetRefreshKey;
+
   return (
     <div>
       <PrinterFleetApprovalPanel
         currentUser={currentUser}
         printerDeviceStatuses={printerDeviceStatuses}
-        refreshKey={fleetRefreshKey}
+        refreshKey={combinedFleetRefreshKey}
         onDevicesLoaded={handleFleetDevicesLoaded}
       />
       {/* Global Alerts */}
@@ -472,14 +540,9 @@ export const PrintersView = ({
           )}
           <button
             type="button"
-            onClick={async () => {
-              loadPrinterQrs();
-              setFleetRefreshKey(value => value + 1);
-              if (typeof onRefresh === 'function') {
-                await onRefresh();
-              }
-            }}
-            disabled={isLoadingQrs}
+            onClick={handleRefreshFleetStatus}
+            disabled={isLoadingQrs || isRefreshingFleetStatus}
+            title="Refresh machines, counter QRs, discovered queues, and registered physical printers"
             className="btn"
             style={{
               display: 'flex',
@@ -490,7 +553,7 @@ export const PrintersView = ({
               padding: '6px 12px'
             }}
           >
-            <RefreshCw size={13} className={isLoadingQrs ? 'animate-spin' : ''} />
+            <RefreshCw size={13} className={(isLoadingQrs || isRefreshingFleetStatus) ? 'animate-spin' : ''} />
             Refresh Fleet Status
           </button>
         </div>
@@ -1228,7 +1291,7 @@ export const PrintersView = ({
           onSuccess={() => {
             setGlobalSuccess('Advertisement suppression updated successfully');
             setTimeout(() => setGlobalSuccess(''), 4000);
-            if (onRefresh) onRefresh();
+            if (onRefresh) onRefresh({ force: true });
           }}
         />
       )}
