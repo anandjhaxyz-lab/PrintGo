@@ -147,6 +147,7 @@ describe('Multi-Printer Fleet Refresh Unification', () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     localStorage.clear();
   });
 

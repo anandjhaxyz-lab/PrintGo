@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import { io } from 'socket.io-client';
@@ -96,11 +96,14 @@ const AdminDashboard = () => {
   const [printersRefreshKey, setPrintersRefreshKey] = useState(0);
   const isMountedRef = useRef(true);
   const currentTabRef = useRef(currentTab);
-  currentTabRef.current = currentTab;
   const dashboardRequestSeqRef = useRef(0);
   const inFlightDashboardRef = useRef(null);
   const inFlightDashboardPeriodRef = useRef(null);
   const inFlightDashboardSeqRef = useRef(0);
+
+  useLayoutEffect(() => {
+    currentTabRef.current = currentTab;
+  }, [currentTab]);
 
   useEffect(() => {
     isMountedRef.current = true;
