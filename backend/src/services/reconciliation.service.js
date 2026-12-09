@@ -336,31 +336,48 @@ const resolveDiscrepancy = async (recordId, options = {}) => {
     throw new AppError('A valid resolution note explaining the correction is required (minimum 5 characters)', 400);
   }
 
-  const record = await prisma.reconciliationRecord.findUnique({
-    where: { id: recordId }
-  });
+  // The state change and its audit entry must commit or roll back together.
+  // updateMany with resolved:false also prevents two operators from resolving
+  // the same record concurrently after both have read it as open.
+  const updated = await prisma.$transaction(async (tx) => {
+    const record = await tx.reconciliationRecord.findUnique({
+      where: { id: recordId }
+    });
 
-  if (!record) throw new AppError('Reconciliation record not found', 404);
-  if (record.resolved) throw new AppError('Reconciliation record is already resolved', 400);
+    if (!record) throw new AppError('Reconciliation record not found', 404);
+    if (record.resolved) throw new AppError('Reconciliation record is already resolved', 400);
 
-  const updated = await prisma.reconciliationRecord.update({
-    where: { id: recordId },
-    data: {
-      resolved: true,
-      resolvedAt: new Date(),
-      resolvedBy: user?.id || 'ADMIN',
-      resolutionNotes: resolutionNotes.trim()
+    const now = new Date();
+    const changed = await tx.reconciliationRecord.updateMany({
+      where: { id: recordId, resolved: false },
+      data: {
+        resolved: true,
+        resolvedAt: now,
+        resolvedBy: user?.id || 'ADMIN',
+        resolutionNotes: resolutionNotes.trim()
+      }
+    });
+
+    if (changed.count !== 1) {
+      throw new AppError('Reconciliation record is already resolved', 400);
     }
-  });
 
-  // Record Admin Activity Log
-  await prisma.activityLog.create({
-    data: {
-      userId: user?.id || 'ADMIN',
-      action: 'RECONCILIATION_RESOLVED',
-      details: `Resolved reconciliation discrepancy ${recordId} (${record.discrepancyType}): ${resolutionNotes.trim()}`
-    }
-  }).catch(() => {});
+    const resolvedRecord = await tx.reconciliationRecord.findUnique({
+      where: { id: recordId }
+    });
+
+    await tx.activityLog.create({
+      data: {
+        // ActivityLog.userId is a foreign key. Do not store the sentinel
+        // string 'ADMIN' in this relation when no authenticated user exists.
+        userId: user?.id || null,
+        action: 'RECONCILIATION_RESOLVED',
+        details: `Resolved reconciliation discrepancy ${recordId} (${record.discrepancyType}): ${resolutionNotes.trim()}`
+      }
+    });
+
+    return resolvedRecord;
+  });
 
   logger.info(`Reconciliation record ${recordId} resolved by user ${user?.id || 'ADMIN'}`);
   return updated;
