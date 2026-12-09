@@ -500,7 +500,7 @@ export const PrintersView = ({
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: '1rem', marginBottom: '1.5rem' }}>
         {visibleMachines.length > 0 ? (
           visibleMachines.map(machine => {
-            const isArchivedPlaceholder = isPlaceholderMachine(machine, { hasQrHistory: Boolean(machineQrData[machine.id]?.totalCount > 0), hasActiveDeviceQr: machinesWithActiveDeviceQr.has(machine.id) });
+            const isArchivedPlaceholder = isPlaceholderMachine(machine, { hasActiveQr: machineQrData[machine.id]?.activeQr?.status === 'ACTIVE', hasActiveDeviceQr: machinesWithActiveDeviceQr.has(machine.id) });
             const isOnline = machine.isOnline === true;
             const latestStatus = machine.printerStatuses?.[0];
             const paperDisplay = latestStatus?.paperStatus
