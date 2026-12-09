@@ -10,7 +10,7 @@ const crypto = require('crypto');
  * 3. RENDER === 'true'
  * 4. RENDER_SERVICE_ID === 'srv-dbqpapon74is73csbc80'
  * 5. RENDER_SERVICE_NAME === 'printgo-backend-staging'
- * 6. RENDER_GIT_BRANCH === 'feature/printgo-production-readiness'
+ * 6. RENDER_GIT_BRANCH === 'release/phase4-qr-flow-2026-12-08'
  *
  * Fail closed if any condition is missing, falsy, or mismatched.
  * Never uses NODE_ENV because Render services default to NODE_ENV=production.
@@ -19,7 +19,7 @@ const crypto = require('crypto');
 
 const STAGING_SERVICE_ID = 'srv-dbqpapon74is73csbc80';
 const STAGING_SERVICE_NAME = 'printgo-backend-staging';
-const STAGING_GIT_BRANCH = 'feature/printgo-production-readiness';
+const STAGING_GIT_BRANCH = 'release/phase4-qr-flow-2026-12-08';
 
 // Rate limiting in-memory store: key -> { count: number, firstAttemptAt: number, lastAttemptAt: number }
 const failedAttemptsMap = new Map();
