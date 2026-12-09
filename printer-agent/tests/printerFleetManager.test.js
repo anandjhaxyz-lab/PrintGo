@@ -326,14 +326,14 @@ describe('PrinterFleetManager', () => {
       expect(monitorA.checkPrinterStatus).toHaveBeenCalledWith(socket);
       expect(monitorB.checkPrinterStatus).not.toHaveBeenCalled();
 
-      await jest.advanceTimersByTimeAsync(9000);
+      await jest.advanceTimersByTimeAsync(15000);
       expect(monitorB.checkPrinterStatus).toHaveBeenCalledWith(socket);
     } finally {
       jest.useRealTimers();
     }
   });
 
-  test('stagger-schedules three printer checks at 0, 9 and 18 seconds', async () => {
+  test('stagger-schedules three printer checks at 0, 15 and 30 seconds', async () => {
     const monitorA = { checkPrinterStatus: jest.fn() };
     const monitorB = { checkPrinterStatus: jest.fn() };
     const monitorC = { checkPrinterStatus: jest.fn() };
@@ -353,14 +353,37 @@ describe('PrinterFleetManager', () => {
       expect(monitorB.checkPrinterStatus).not.toHaveBeenCalled();
       expect(monitorC.checkPrinterStatus).not.toHaveBeenCalled();
 
-      await jest.advanceTimersByTimeAsync(8999);
+      await jest.advanceTimersByTimeAsync(14999);
       expect(monitorB.checkPrinterStatus).not.toHaveBeenCalled();
       await jest.advanceTimersByTimeAsync(1);
       expect(monitorB.checkPrinterStatus).toHaveBeenCalledTimes(1);
       expect(monitorC.checkPrinterStatus).not.toHaveBeenCalled();
-      await jest.advanceTimersByTimeAsync(9000);
+      await jest.advanceTimersByTimeAsync(15000);
       expect(monitorC.checkPrinterStatus).toHaveBeenCalledTimes(1);
       expect(manager.statusCheckTimers.size).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('throttles fleet status sweeps to one per 60 seconds', async () => {
+    const monitor = { checkPrinterStatus: jest.fn() };
+    const manager = new PrinterFleetManager({
+      discoverPrinters: async () => [discovered('A')],
+      getDeviceRegistry: async () => [activeDevice('device-a', 'A')],
+      monitorFactory: () => monitor
+    });
+    jest.useFakeTimers();
+    try {
+      await manager.refresh();
+      expect(manager.checkPrinterStatuses({ emit: jest.fn() })).toBe(1);
+      expect(manager.checkPrinterStatuses({ emit: jest.fn() })).toBe(0);
+      expect(monitor.checkPrinterStatus).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(59999);
+      expect(manager.checkPrinterStatuses({ emit: jest.fn() })).toBe(0);
+      await jest.advanceTimersByTimeAsync(1);
+      expect(manager.checkPrinterStatuses({ emit: jest.fn() })).toBe(1);
+      expect(monitor.checkPrinterStatus).toHaveBeenCalledTimes(2);
     } finally {
       jest.useRealTimers();
     }
@@ -391,7 +414,7 @@ describe('PrinterFleetManager', () => {
       queueNames = ['C'];
       monitorSet = [{ checkPrinterStatus: jest.fn() }];
       await manager.refresh();
-      await jest.advanceTimersByTimeAsync(18000);
+      await jest.advanceTimersByTimeAsync(30000);
 
       expect(oldMonitorB.checkPrinterStatus).not.toHaveBeenCalled();
       expect(manager.statusCheckTimers.size).toBe(0);
