@@ -722,7 +722,7 @@ async function handlePrinterDeviceTelemetry({ socket, io, prisma, logger, status
 
     return result;
   } catch (error) {
-    logger?.warn?.(`Rejected device telemetry from Machine ${socket.machineId}:`, error.message);
+    logger?.warn?.(`Rejected device telemetry from Machine ${socket.machineId} [${error.code || 'UNCLASSIFIED'}]:`, error.message);
     return { accepted: false, code: error.code || 'INVALID_DEVICE_TELEMETRY', message: error.message };
   }
 }
