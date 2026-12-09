@@ -29,6 +29,7 @@ export const JobsView = ({ jobs, machines, onRefresh, onReconcileJob }) => {
   const [machineFilter, setMachineFilter] = useState('');
   const [testFilter, setTestFilter] = useState('');
   const [selectedJob, setSelectedJob] = useState(null);
+  const [reconcileState, setReconcileState] = useState({ job: null, outcome: 'FAILED', reason: '', physicalConfirmed: false, submitting: false, error: '' });
   const [cashModalState, setCashModalState] = useState({
     isOpen: false,
     job: null,
@@ -63,6 +64,22 @@ export const JobsView = ({ jobs, machines, onRefresh, onReconcileJob }) => {
       const errMsg = err.response?.data?.error || err.message || 'Failed to confirm cash payment';
       setCashModalState(prev => ({ ...prev, isConfirming: false, error: errMsg }));
     }
+  };
+
+  const submitReconciliation = async () => {
+    const { job, outcome, reason, physicalConfirmed } = reconcileState;
+    const cleanReason = reason.trim();
+    if (!job || job.status !== 'PRINTING' || job.shortId === 'ab36197e') return;
+    if (cleanReason.length < 10 || cleanReason.length > 500) { setReconcileState(prev => ({ ...prev, error: 'Reason must be between 10 and 500 characters.' })); return; }
+    if (outcome === 'COMPLETED' && !physicalConfirmed) { setReconcileState(prev => ({ ...prev, error: 'Physical confirmation is required before marking COMPLETED.' })); return; }
+    setReconcileState(prev => ({ ...prev, submitting: true, error: '' }));
+    try {
+      const response = await axios.post(API_URL + '/api/admin/reconcile-job', { shortId: job.shortId, outcome, reason: cleanReason, ...(outcome === 'COMPLETED' ? { physicalConfirmation: true } : {}) });
+      if (!response.data?.success) throw new Error(response.data?.error || 'Job reconciliation failed.');
+      setReconcileState({ job: null, outcome: 'FAILED', reason: '', physicalConfirmed: false, submitting: false, error: '' });
+      if (selectedJob?.id === job.id) setSelectedJob(null);
+      if (onRefresh) await onRefresh();
+    } catch (err) { setReconcileState(prev => ({ ...prev, submitting: false, error: err.response?.data?.error || err.message || 'Job reconciliation failed.' })); }
   };
 
   // Filter jobs
@@ -355,6 +372,10 @@ export const JobsView = ({ jobs, machines, onRefresh, onReconcileJob }) => {
                     </td>
                     <td>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        {job.status === 'PRINTING' && !isBaselineProtected && (
+                          <button type="button" onClick={() => setReconcileState({ job, outcome: 'FAILED', reason: '', physicalConfirmed: false, submitting: false, error: '' })}
+                            style={{ background: '#fff7ed', color: '#c2410c', border: '1px solid #fdba74', borderRadius: '6px', padding: '4px 8px', fontSize: '0.75rem', fontWeight: 600, cursor: 'pointer' }}>Resolve</button>
+                        )}
                         {job.status === 'PENDING_PAYMENT' && (
                           <button
                             onClick={() => setCashModalState({ isOpen: true, job, isConfirming: false, error: '', successMsg: '' })}
@@ -404,6 +425,30 @@ export const JobsView = ({ jobs, machines, onRefresh, onReconcileJob }) => {
           </tbody>
         </table>
       </div>
+
+      {reconcileState.job && (
+        <div className="admin-modal-backdrop" onClick={() => !reconcileState.submitting && setReconcileState({ job: null, outcome: 'FAILED', reason: '', physicalConfirmed: false, submitting: false, error: '' })}>
+          <div className="admin-modal-card" role="dialog" aria-modal="true" aria-labelledby="reconcile-job-title" onClick={event => event.stopPropagation()}>
+            <h3 id="reconcile-job-title">Resolve PRINTING Job #{reconcileState.job.shortId}</h3>
+            <p>This records an audited status decision only. It does not retry or dispatch printing.</p>
+            {reconcileState.error && <div role="alert" style={{ color: '#b91c1c', marginBottom: 10 }}>{reconcileState.error}</div>}
+            <label htmlFor="reconcile-outcome">Verified outcome</label>
+            <select id="reconcile-outcome" className="admin-input" value={reconcileState.outcome} disabled={reconcileState.submitting} onChange={event => setReconcileState(prev => ({ ...prev, outcome: event.target.value, physicalConfirmed: false, error: '' }))}>
+              <option value="FAILED">FAILED ΓÇö paper did not print / failure confirmed</option>
+              <option value="COMPLETED">COMPLETED ΓÇö physical print verified</option>
+            </select>
+            {reconcileState.outcome === 'COMPLETED' && <label style={{ display: 'block', margin: '10px 0' }}><input type="checkbox" checked={reconcileState.physicalConfirmed} disabled={reconcileState.submitting} onChange={event => setReconcileState(prev => ({ ...prev, physicalConfirmed: event.target.checked, error: '' }))} /> I physically verified that the customer's document came out of the printer.</label>}
+            <label htmlFor="reconcile-reason">Operator reason (10ΓÇô500 characters)</label>
+            <textarea id="reconcile-reason" className="admin-input" rows={4} maxLength={500} value={reconcileState.reason} disabled={reconcileState.submitting} onChange={event => setReconcileState(prev => ({ ...prev, reason: event.target.value, error: '' }))} style={{ width: '100%' }} />
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 14 }}>
+              <button type="button" className="btn" disabled={reconcileState.submitting} onClick={() => setReconcileState({ job: null, outcome: 'FAILED', reason: '', physicalConfirmed: false, submitting: false, error: '' })}>Cancel</button>
+              <button type="button" disabled={reconcileState.submitting || reconcileState.reason.trim().length < 10 || (reconcileState.outcome === 'COMPLETED' && !reconcileState.physicalConfirmed)} onClick={submitReconciliation}>
+                {reconcileState.submitting ? 'SavingΓÇª' : 'Save audited outcome'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Job Details Modal */}
       {selectedJob && (
