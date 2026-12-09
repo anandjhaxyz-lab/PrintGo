@@ -6,7 +6,7 @@ import {
   Upload, CheckCircle, Loader, CreditCard, Banknote,
   WifiOff, Printer, AlertTriangle, RefreshCw, FileText,
   ShieldCheck, ChevronRight, ChevronLeft, Check, Eye,
-  Download, Receipt, RotateCcw, Zap, Sparkles, Lock
+  Download, Receipt, RotateCcw, Sparkles
 } from 'lucide-react';
 import { StepIndicator } from '../components/mobile/StepIndicator';
 import { AdvertisementDisplay } from '../components/AdvertisementDisplay';
@@ -150,9 +150,6 @@ const MobileView = () => {
   const [paymentOutcome, setPaymentOutcome] = useState(null); // { type: 'FAILED'|'CANCELLED'|'DROPPED'|'PENDING'|'MISMATCH', message }
   const [paymentMode, setPaymentMode] = useState('CASH_AT_COUNTER'); // 'CASH_AT_COUNTER' | 'DEMO_SIMULATION' | 'CASHFREE_ONLINE'
   const [enableDemoPayment, setEnableDemoPayment] = useState(false);
-  const [demoAccessCode, setDemoAccessCode] = useState('');
-  const [demoAccessCodeRequired, setDemoAccessCodeRequired] = useState(true);
-  const [isExecutingDemoPay, setIsExecutingDemoPay] = useState(false);
   const [dispatchWarning, setDispatchWarning] = useState(null);
   const [error, setError] = useState('');
   const [price, setPrice] = useState(0);
@@ -178,7 +175,6 @@ const MobileView = () => {
   // Refs for cleanup and concurrency guards
   const previewUrlRef = useRef(null);
   const checkoutInFlightRef = useRef(false);
-  const demoPayInFlightRef = useRef(false);
   const submitSettingsInFlightRef = useRef(false);
 
   const [settings, setSettings] = useState({
@@ -344,7 +340,6 @@ const MobileView = () => {
           const recoveredMode = recovered.paymentMode || (recovered.enableDemoPayment ? 'DEMO_SIMULATION' : (recovered.cashfreeEnv || recovered.orderId ? 'CASHFREE_ONLINE' : 'CASH_AT_COUNTER'));
           setPaymentMode(recoveredMode);
           if (recovered.enableDemoPayment !== undefined) setEnableDemoPayment(Boolean(recovered.enableDemoPayment));
-          if (recovered.demoAccessCodeRequired !== undefined) setDemoAccessCodeRequired(Boolean(recovered.demoAccessCodeRequired));
           if (recovered.fileData) setFileData(recovered.fileData);
           if (recovered.settings) setSettings(recovered.settings);
           if (recovered.price) setPrice(recovered.price);
@@ -430,7 +425,6 @@ const MobileView = () => {
                 const modeFromPricing = pRes.data.paymentMode || (pRes.data.enableDemoPayment ? 'DEMO_SIMULATION' : (pRes.data.cashfreeEnv ? 'CASHFREE_ONLINE' : null));
                 if (modeFromPricing) setPaymentMode(modeFromPricing);
                 if (pRes.data.enableDemoPayment !== undefined) setEnableDemoPayment(Boolean(pRes.data.enableDemoPayment));
-                if (pRes.data.demoAccessCodeRequired !== undefined) setDemoAccessCodeRequired(Boolean(pRes.data.demoAccessCodeRequired));
               }
             })
             .catch(() => {});
@@ -449,8 +443,6 @@ const MobileView = () => {
             setPaymentMode(resolvedPaymentMode);
             const demoAllowed = Boolean(res.data.enableDemoPayment);
             setEnableDemoPayment(demoAllowed);
-            const demoCodeRequired = res.data.demoAccessCodeRequired !== false;
-            setDemoAccessCodeRequired(demoCodeRequired);
 
             saveRecoveredSession(scopeParams, {
               publicCode,
@@ -461,7 +453,6 @@ const MobileView = () => {
               cashfreeEnv: envMode,
               paymentMode: resolvedPaymentMode,
               enableDemoPayment: demoAllowed,
-              demoAccessCodeRequired: demoCodeRequired,
               expiresAt: res.data.expiresAt || null,
             });
           }
@@ -480,8 +471,6 @@ const MobileView = () => {
             setPaymentMode(resolvedPaymentMode);
             const demoAllowed = Boolean(res.data.enableDemoPayment);
             setEnableDemoPayment(demoAllowed);
-            const demoCodeRequired = res.data.demoAccessCodeRequired !== false;
-            setDemoAccessCodeRequired(demoCodeRequired);
 
             saveRecoveredSession(scopeParams, {
               sessionCode: effectiveCode,
@@ -491,7 +480,6 @@ const MobileView = () => {
               cashfreeEnv: envMode,
               paymentMode: resolvedPaymentMode,
               enableDemoPayment: demoAllowed,
-              demoAccessCodeRequired: demoCodeRequired,
               expiresAt: res.data.expiresAt || null,
             });
           }
@@ -1151,69 +1139,7 @@ const MobileView = () => {
     }
   };
 
-  // Simulated Staging Demo Payment Flow (Produces real physical print on Staging Epson printer)
-  const handleDemoPayment = async () => {
-    if (!jobId) {
-      showError('Missing Print Job ID. Please confirm your print settings again.');
-      return;
-    }
-    const trimmedCode = (demoAccessCode || '').trim();
-    if (demoAccessCodeRequired && !trimmedCode) {
-      showError('Demo access code is required for simulated physical printing.');
-      return;
-    }
-    if (demoPayInFlightRef.current || isExecutingDemoPay || isInitializingPayment || isVerifyingPayment) {
-      return;
-    }
-
-    demoPayInFlightRef.current = true;
-    setIsExecutingDemoPay(true);
-    setPaymentOutcome(null);
-
-    try {
-      const res = await axios.post(
-        `${API_URL}/api/payments/demo-pay/${encodeURIComponent(jobId)}`,
-        demoAccessCodeRequired ? { accessCode: trimmedCode } : {},
-        { headers: authHeaders() }
-      );
-
-      if (res.data?.success && res.data?.job) {
-        const returnedJob = res.data.job;
-        setJobId(returnedJob.shortId);
-        setJobStatus(returnedJob.status || 'WAITING');
-
-        if (res.data.dispatched === false) {
-          setDispatchWarning(
-            res.data.message || 'Demo payment confirmed, but print queue dispatch encountered an error. Please notify the counter operator to release your print job.'
-          );
-        } else {
-          setDispatchWarning(null);
-        }
-
-        setStep(4);
-        // Note: demoAccessCode is strictly NEVER persisted to localStorage or sessionStorage
-        saveRecoveredSession(scopeParams, {
-          jobId: returnedJob.shortId,
-          orderId: res.data.payment?.gatewayOrderId || `demo_order_${returnedJob.shortId}`,
-          paymentState: 'PAID',
-        });
-      } else {
-        throw new Error(res.data?.error || 'Demo payment failed.');
-      }
-    } catch (err) {
-      console.error('Demo payment error:', err);
-      const msg = extractErrorMessage(err, 'Failed to complete simulated demo payment.');
-      setPaymentOutcome({
-        type: 'FAILED',
-        message: msg,
-      });
-      showError(msg);
-    } finally {
-      setDemoAccessCode(''); // Always clear access code after use
-      setIsExecutingDemoPay(false);
-      demoPayInFlightRef.current = false;
-    }
-  };
+  // Demo payment dispatch is intentionally unavailable in staging safe mode.
 
   // Download Customer Receipt / Tax Invoice PDF cleanly via authenticated Blob fetch
   const handleDownloadCustomerReceipt = async () => {
@@ -1983,7 +1909,7 @@ const MobileView = () => {
                 <ShieldCheck size={30} style={{ color: '#D4AF37' }} />
               </div>
 
-              <h2 className="text-xl font-black text-white mb-1">Cashfree Checkout</h2>
+              <h2 className="text-xl font-black text-white mb-1">{paymentMode === 'DEMO_SIMULATION' ? 'Staging Demo Simulation' : 'Cashfree Checkout'}</h2>
               <p className="text-xs text-slate-300 mb-2">
                 Job ID: <strong className="text-amber-400">{jobId}</strong>
                 {orderId && (
@@ -1994,18 +1920,20 @@ const MobileView = () => {
               </p>
 
               {/* Environment Indicator Banner */}
-              <div
-                className="w-full rounded-xl px-3 py-1.5 text-left mb-2.5 flex items-center justify-between gap-2"
-                style={{
-                  background: cashfreeEnv === 'sandbox' ? 'rgba(245, 158, 11, 0.14)' : 'rgba(16, 185, 129, 0.14)',
-                  border: cashfreeEnv === 'sandbox' ? '1px solid rgba(245, 158, 11, 0.4)' : '1px solid rgba(16, 185, 129, 0.35)',
-                }}
-              >
-                <span className={`text-[11px] font-bold whitespace-nowrap ${cashfreeEnv === 'sandbox' ? 'text-amber-300' : 'text-emerald-300'}`}>
-                  {cashfreeEnv === 'sandbox' ? 'Cashfree Sandbox Test Mode' : 'Cashfree Verified Checkout'}
-                </span>
-                <span className="text-[10px] text-slate-300 font-semibold whitespace-nowrap">UPI / Cards / NetBanking</span>
-              </div>
+              {paymentMode !== 'DEMO_SIMULATION' && (
+                <div
+                  className="w-full rounded-xl px-3 py-1.5 text-left mb-2.5 flex items-center justify-between gap-2"
+                  style={{
+                    background: cashfreeEnv === 'sandbox' ? 'rgba(245, 158, 11, 0.14)' : 'rgba(16, 185, 129, 0.14)',
+                    border: cashfreeEnv === 'sandbox' ? '1px solid rgba(245, 158, 11, 0.4)' : '1px solid rgba(16, 185, 129, 0.35)',
+                  }}
+                >
+                  <span className={`text-[11px] font-bold whitespace-nowrap ${cashfreeEnv === 'sandbox' ? 'text-amber-300' : 'text-emerald-300'}`}>
+                    {cashfreeEnv === 'sandbox' ? 'Cashfree Sandbox Test Mode' : 'Cashfree Verified Checkout'}
+                  </span>
+                  <span className="text-[10px] text-slate-300 font-semibold whitespace-nowrap">UPI / Cards / NetBanking</span>
+                </div>
+              )}
 
               {/* Payment Outcome Error / Pending Banner */}
               {paymentOutcome && (
@@ -2065,6 +1993,7 @@ const MobileView = () => {
                 </div>
               </div>
 
+              {paymentMode !== 'DEMO_SIMULATION' && (
               <button
                 type="button"
                 className="s3k-primary-btn s3k-gold-btn text-base py-3.5 w-full"
@@ -2089,8 +2018,9 @@ const MobileView = () => {
                   </>
                 )}
               </button>
+              )}
 
-              {!isPrinterReady && (
+              {!isPrinterReady && paymentMode !== 'DEMO_SIMULATION' && (
                 <div className="mt-2.5 text-center">
                   <p className="text-[11px] text-amber-400 font-semibold mb-1">
                     ⚠️ {customerStatusText}. Payment is paused until the printer is online.
@@ -2129,47 +2059,20 @@ const MobileView = () => {
                     </div>
                     <p className="text-[11px] text-amber-200/90 font-semibold leading-relaxed">
                       NO REAL PAYMENT WILL BE CHARGED.<br />
-                      A REAL PHYSICAL PRINT WILL BE PRODUCED.
+                      PHYSICAL PRINTING IS PAUSED IN STAGING SAFE MODE.
+                    </p>
+                    <p className="text-[11px] text-amber-100/80 mt-2">
+                      No demo code or access code is required from the customer. Demo confirmation remains paused until a safe no-print simulation path is available.
                     </p>
                   </div>
 
-                  {demoAccessCodeRequired ? (
-                    <div className="mb-3 text-left">
-                      <label className="block text-xs font-semibold text-slate-300 mb-1 flex items-center gap-1.5">
-                        <Lock size={12} className="text-amber-400" />
-                        <span>Supervised Demo Access Code</span>
-                      </label>
-                      <input
-                        type="password"
-                        value={demoAccessCode}
-                        onChange={(e) => setDemoAccessCode(e.target.value)}
-                        placeholder="Enter demo access code"
-                        autoComplete="off"
-                        disabled={isInitializingPayment || isVerifyingPayment || isExecutingDemoPay}
-                        className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-amber-500 transition-colors"
-                      />
-                    </div>
-                  ) : (
-                    <p className="mb-3 text-xs text-emerald-200 text-left">
-                      Access code is disabled for this Staging demo. Press the button below to run the simulation and dispatch the real print.
-                    </p>
-                  )}
-
                   <button
                     type="button"
-                    className="s3k-primary-btn bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-slate-950 font-black text-sm py-3.5 w-full shadow-lg transition-all flex items-center justify-center gap-2"
-                    onClick={handleDemoPayment}
-                    disabled={isInitializingPayment || isVerifyingPayment || isExecutingDemoPay || (demoAccessCodeRequired && !demoAccessCode.trim())}
+                    className="s3k-primary-btn bg-slate-600 text-slate-200 font-black text-sm py-3.5 w-full shadow-lg flex items-center justify-center gap-2 cursor-not-allowed opacity-70"
+                    disabled
+                    aria-disabled="true"
                   >
-                    {isExecutingDemoPay ? (
-                      <>
-                        <Loader size={18} className="animate-spin" /> Authorizing & Dispatching Print...
-                      </>
-                    ) : (
-                      <>
-                        <Zap size={16} /> SIMULATE DEMO PAYMENT — STAGING ONLY
-                      </>
-                    )}
+                    DEMO PAYMENT PAUSED - STAGING ONLY
                   </button>
                 </div>
               )}
