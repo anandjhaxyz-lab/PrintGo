@@ -66,6 +66,7 @@ export const PrintersView = ({
 }) => {
   // Dedicated QR state indexed by machineId
   const [machineQrData, setMachineQrData] = useState({});
+  const [hasLoadedMachineQrData, setHasLoadedMachineQrData] = useState(false);
   const [isLoadingQrs, setIsLoadingQrs] = useState(false);
   const [globalError, setGlobalError] = useState('');
   const [globalSuccess, setGlobalSuccess] = useState('');
@@ -88,16 +89,16 @@ export const PrintersView = ({
     setMachinesWithActiveDeviceQr(getMachineIdsWithActiveDeviceQr(devices));
   }, []);
 
-  const archivedMachines = machines.filter((machine) => isPlaceholderMachine(machine, {
-    hasQrHistory: Boolean(machineQrData[machine.id]?.totalCount > 0),
+  const getMachineVisibilityOptions = (machine) => ({
+    hasActiveQr: machineQrData[machine.id]?.activeQr?.status === 'ACTIVE',
     hasActiveDeviceQr: machinesWithActiveDeviceQr.has(machine.id)
-  }));
-  const visibleMachines = showArchivedMachines
+  });
+  const archivedMachines = hasLoadedMachineQrData
+    ? machines.filter((machine) => isPlaceholderMachine(machine, getMachineVisibilityOptions(machine)))
+    : [];
+  const visibleMachines = !hasLoadedMachineQrData || showArchivedMachines
     ? machines
-    : machines.filter((machine) => !isPlaceholderMachine(machine, {
-        hasQrHistory: Boolean(machineQrData[machine.id]?.totalCount > 0),
-        hasActiveDeviceQr: machinesWithActiveDeviceQr.has(machine.id)
-      }));
+    : machines.filter((machine) => !isPlaceholderMachine(machine, getMachineVisibilityOptions(machine)));
   // Modals state
   const [previewState, setPreviewState] = useState({ isOpen: false, qr: null, machine: null });
   const [flyerState, setFlyerState] = useState({ isOpen: false, qr: null, machine: null });
@@ -185,8 +186,10 @@ export const PrintersView = ({
         });
 
         setMachineQrData(mapping);
+        setHasLoadedMachineQrData(true);
       }
     } catch (err) {
+      setHasLoadedMachineQrData(false);
       console.error('Failed to load printer QRs:', err);
       // Suppress noisy UI error if not logged in or backend down
     } finally {

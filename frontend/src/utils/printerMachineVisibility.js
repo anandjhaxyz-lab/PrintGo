@@ -4,23 +4,24 @@ const hasConfiguredValue = (value) => {
   return Boolean(normalized) && !['unknown', 'n/a', 'na', 'not reported', 'not set', 'to be confirmed'].includes(normalized);
 };
 
+// A stale heartbeat or revoked QR in the ledger is history, not current operation.
+// Keep a machine visible when it has a live Agent, an active physical printer,
+// or an active permanent QR. Suspended machines remain visible for administration.
 export const isPlaceholderMachine = (
   machine,
-  { hasQrHistory = false, hasActiveDeviceQr = false } = {}
+  { hasActiveQr = false, hasActiveDeviceQr = false } = {}
 ) => {
-  if (!machine || machine.status !== 'INACTIVE') return false;
+  if (!machine || machine.status === 'SUSPENDED') return false;
 
   const hasOperationalEvidence = Boolean(
-    machine.lastOnline ||
     machine.isOnline === true ||
     machine.agentOnline === true ||
-    (Array.isArray(machine.printerStatuses) && machine.printerStatuses.length > 0) ||
     (Array.isArray(machine.printerDevices) && machine.printerDevices.some((device) => device?.status === 'ACTIVE'))
   );
 
   return !hasConfiguredValue(machine.printerModel)
     && !hasConfiguredValue(machine.connectionType)
     && !hasOperationalEvidence
-    && !hasQrHistory
+    && !hasActiveQr
     && !hasActiveDeviceQr;
 };
