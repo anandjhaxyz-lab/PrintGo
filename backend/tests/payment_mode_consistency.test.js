@@ -213,7 +213,7 @@ describe('PrintGo Unified Payment Mode Consistency Suite', () => {
       process.env.RENDER = 'true';
       process.env.RENDER_SERVICE_ID = 'srv-dbqpapon74is73csbc80';
       process.env.RENDER_SERVICE_NAME = 'printgo-backend-staging';
-      process.env.RENDER_GIT_BRANCH = 'feature/printgo-production-readiness';
+      process.env.RENDER_GIT_BRANCH = 'release/phase4-qr-flow-2026-12-08';
 
       prisma.printerQr.findUnique.mockResolvedValue({ machineId: 'mach-1' });
       prisma.machine.findUnique.mockResolvedValue({ id: 'mach-1', paymentMode: 'DEMO_SIMULATION' });

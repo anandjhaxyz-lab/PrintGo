@@ -35,7 +35,7 @@ describe('PrintGo — Cash Payment Mode & Payment Mode Switcher', () => {
     process.env.RENDER = 'true';
     process.env.RENDER_SERVICE_ID = 'srv-dbqpapon74is73csbc80';
     process.env.RENDER_SERVICE_NAME = 'printgo-backend-staging';
-    process.env.RENDER_GIT_BRANCH = 'feature/printgo-production-readiness';
+    process.env.RENDER_GIT_BRANCH = 'release/phase4-qr-flow-2026-12-08';
     process.env.DEMO_PAYMENT_ACCESS_CODE = 'DEMO_SECURE_CODE_123';
 
     // Mock IO
