@@ -63,9 +63,15 @@ const setupSockets = (io) => {
           logger.warn(`Printer agent connection rejected: invalid machineKey`);
           return next(new Error('Authentication error: Invalid machine key'));
         }
+        // INACTIVE machines remain allowed to connect for initial heartbeat & printer discovery prior to Admin activation;
+        // SUSPENDED is the hard-block Machine status.
         if (machine.status === 'SUSPENDED') {
           logger.warn(`Printer agent connection rejected: machine ${machine.id} is suspended`);
           return next(new Error('Authentication error: Machine is suspended'));
+        }
+        if (['REVOKED', 'REPLACED'].includes(machine.installationKeyStatus)) {
+          logger.warn(`Printer agent connection rejected: machine ${machine.id} installation key status is ${machine.installationKeyStatus}`);
+          return next(new Error(`Authentication error: Machine key has been ${machine.installationKeyStatus.toLowerCase()}`));
         }
         socket.userType = 'printer';
         socket.machineId = machine.id;

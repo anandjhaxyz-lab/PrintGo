@@ -4,11 +4,12 @@ const machinesController = require('./machines.controller');
 const { protect, restrictTo, protectMachine } = require('../../middlewares/auth');
 const { readOnlyGuard } = require('../../middlewares/readOnlyGuard');
 const { validate } = require('../../middlewares/validate');
-const { createMachineSchema, updateMachineSchema } = require('../../utils/schemas');
+const { createMachineSchema, updateMachineSchema, rotateMachineKeySchema } = require('../../utils/schemas');
 
 router.get('/', protect, restrictTo('SUPERADMIN'), machinesController.getMachines);
 router.post('/', protect, restrictTo('SUPERADMIN'), readOnlyGuard, validate(createMachineSchema), machinesController.createMachine);
 router.put('/:id', protect, restrictTo('SUPERADMIN'), readOnlyGuard, validate(updateMachineSchema), machinesController.updateMachine);
+router.post('/:id/rotate-key', protect, restrictTo('SUPERADMIN'), readOnlyGuard, validate(rotateMachineKeySchema), machinesController.rotateMachineKey);
 
 router.get('/my-machines', protect, restrictTo('FRANCHISEE', 'STAFF'), machinesController.getMyMachines);
 router.get('/agent-version', protectMachine, machinesController.getAgentVersion); // Protected OTA updater endpoint

@@ -216,8 +216,8 @@ jobs:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/printgo_disposable_target?schema=public
           JWT_SECRET: test_jwt_secret_ci_2026
 
-      - name: Run Production Machine Provisioning, Session Binding & Secret-Redaction Tests
-        run: npx jest tests/auth_session_machine_binding.test.js tests/machine_create_default_printer_device.test.js tests/machine_secret_redaction_and_activation.test.js --runInBand --forceExit
+      - name: Run Production Machine Provisioning, Session Binding, Secret-Redaction & Machine Key Hardening Tests
+        run: npx jest tests/auth_session_machine_binding.test.js tests/machine_create_default_printer_device.test.js tests/machine_secret_redaction_and_activation.test.js tests/machine_key_auth_hardening.test.js --runInBand --forceExit
         env:
           NODE_ENV: test
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/printgo_disposable_target?schema=public

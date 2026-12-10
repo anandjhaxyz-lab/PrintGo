@@ -156,6 +156,16 @@ const testPrintSchema = z.object({
   }).strip(),
 });
 
+const rotateMachineKeySchema = z.object({
+  body: z.object({
+    reason: z.string().trim().min(10, 'Reason must be at least 10 characters').max(500, 'Reason cannot exceed 500 characters'),
+  }).strict(),
+  query: z.any(),
+  params: z.object({
+    id: z.string().uuid(),
+  }).strip(),
+});
+
 module.exports = {
   loginSchema,
   sessionSchema,
@@ -168,4 +178,5 @@ module.exports = {
   createSubscriptionSchema,
   cancelSubscriptionSchema,
   testPrintSchema,
+  rotateMachineKeySchema,
 };
