@@ -14,9 +14,37 @@ describe('PowerShell command encoding', () => {
     expect(script).not.toContain(queueName);
     expect(script).toContain('$printerName');
     expect(script).toContain("$ErrorActionPreference = 'Stop'");
-    expect(script).toContain("-ClassName Win32_Printer -ErrorAction Stop");
+    expect(script).toContain("-ClassName Win32_Printer -Filter $filter -ErrorAction Stop");
+    expect(script).toContain("$escapedName = $printerName.Replace('\\', '\\\\').Replace(\"'\", \"''\")");
+    expect(script).toContain("$filter = \"Name = '$escapedName'\"");
     expect(script).toContain("Select-Object -First 1");
     expect(script).toContain("if ($null -ne $printer)");
+  });
+
+  test.each([
+    ['EPSON L6460 Series', "Name = 'EPSON L6460 Series'"],
+    ["John's Office Printer", "Name = 'John''s Office Printer'"],
+    ['\\\\PrintServer\\HP LaserJet M1136', "Name = '\\\\\\\\PrintServer\\\\HP LaserJet M1136'"],
+    ["\\\\PrintServer\\Bob's Canon USB001", "Name = '\\\\\\\\PrintServer\\\\Bob''s Canon USB001'"]
+  ])('escapes WQL backslash and apostrophe characters safely for %s', (queueName, expectedFilter) => {
+    const encoded = Buffer.from(queueName, 'utf16le').toString('base64');
+    const script = SpoolerMonitor.buildPrinterStatusCommand(queueName);
+
+    expect(script).toContain(`FromBase64String('${encoded}')`);
+    expect(script).not.toContain(queueName);
+    expect(script).toContain("$escapedName = $printerName.Replace('\\', '\\\\').Replace(\"'\", \"''\")");
+
+    if (process.platform === 'win32') {
+      const { execFileSync } = require('child_process');
+      // Verify the exact runtime $filter value built by PowerShell without querying hardware.
+      const prefix = script.split('$printer = Get-CimInstance')[0];
+      const output = execFileSync(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', `${prefix} $filter`],
+        { encoding: 'utf8' }
+      ).trim();
+      expect(output).toBe(expectedFilter);
+    }
   });
 
   test('encodes both queue and job identifiers for spooler polling and removal', () => {
@@ -71,6 +99,15 @@ describe('SpoolerMonitor', () => {
   }
 
   describe('checkPrinterStatus', () => {
+    it('sanitizes and bounds diagnostic text before sending telemetry', () => {
+      monitor.emitStatus(mockSocket, true, 'Query Error: bad\r\npassword=secret ' + 'x'.repeat(180), 'USB');
+      const payload = mockSocket.emit.mock.calls[0][1];
+      expect(payload.errorMessage).toContain('password=[REDACTED]');
+      expect(payload.errorMessage.length).toBeLessThanOrEqual(128);
+      expect(payload.errorMessage).not.toMatch(/[\u0000-\u001f\u007f]/);
+      expect(payload.errorMessage).not.toContain('password=secret');
+    });
+
     it('includes PrinterDeviceId only for a device-scoped monitor', () => {
       const deviceMonitor = new SpoolerMonitor({
         execFile: mockExecFile,
@@ -387,7 +424,7 @@ describe('SpoolerMonitor', () => {
       }
     });
 
-    it('executes PowerShell with 30-second timeout, 1MB maxBuffer, windowsHide, and ExecutionPolicy Bypass', () => {
+    it('executes PowerShell with 10-second timeout, 1MB maxBuffer, windowsHide, and ExecutionPolicy Bypass', () => {
       mockExecFile.mockImplementation((cmd, args, opts, cb) => {
         const callback = typeof opts === 'function' ? opts : cb;
         callback(null, mockCim());
@@ -407,7 +444,7 @@ describe('SpoolerMonitor', () => {
         expect.stringContaining('$ErrorActionPreference = \'Stop\'')
       ]);
       expect(opts).toEqual({
-        timeout: 30000,
+        timeout: 10000,
         maxBuffer: 1024 * 1024,
         windowsHide: true
       });
