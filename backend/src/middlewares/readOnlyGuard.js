@@ -342,10 +342,40 @@ const isAllowedStagingPrinterApproval = (req) => {
   return true;
 };
 
+const STAGING_TEST_MACHINE_CREATION_BRANCH = 'release/phase4-qr-flow-2026-12-08';
+const STAGING_TEST_MACHINE_CREATION_NAME = 'PR79-STAGING-SOAK';
+const STAGING_TEST_MACHINE_CREATION_LOCATION = 'Staging Test Environment';
+
+const isAllowedStagingTestMachineCreation = (req) => {
+  if (!req || typeof req !== 'object') return false;
+  if (process.env.APP_ENV !== 'staging') return false;
+  if (process.env.RENDER !== 'true') return false;
+  if (process.env.RENDER_SERVICE_ID !== STAGING_SERVICE_ID) return false;
+  if (process.env.RENDER_SERVICE_NAME !== STAGING_SERVICE_NAME) return false;
+  if (process.env.RENDER_GIT_BRANCH !== STAGING_TEST_MACHINE_CREATION_BRANCH) return false;
+  if (process.env.STAGING_TEST_MACHINE_CREATION_ENABLED !== 'true') return false;
+  if ((req.method || '').toUpperCase() !== 'POST') return false;
+  if (getCleanPath(req) !== '/api/machines') return false;
+  if (req.user?.role !== 'SUPERADMIN' || typeof req.user?.id !== 'string' || !req.user.id.trim()) return false;
+
+  const body = req.body;
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
+  const keys = Object.keys(body).sort();
+  if (keys.length !== 2 || keys[0] !== 'location' || keys[1] !== 'name') return false;
+  if (body.name !== STAGING_TEST_MACHINE_CREATION_NAME) return false;
+  if (body.location !== STAGING_TEST_MACHINE_CREATION_LOCATION) return false;
+
+  logger?.warn?.('[READ_ONLY_GUARD] Authorized exact Staging PR79 test-machine creation exception.');
+  return true;
+};
 const readOnlyGuard = (req, res, next) => {
   if (process.env.ADMIN_READ_ONLY === 'true') {
     const mutationMethods = ['POST', 'PUT', 'DELETE', 'PATCH'];
     if (mutationMethods.includes((req.method || '').toUpperCase())) {
+      if (isAllowedStagingTestMachineCreation(req)) {
+        return next();
+      }
+
       if (isAllowedAdMutation(req)) {
         return next();
       }
@@ -408,6 +438,8 @@ module.exports = {
   isAllowedStagingDeviceQrCreation,
   isAllowedStagingLegacyQrRevoke,
   isAllowedStagingAmbiguityResolution,
+  isAllowedStagingTestMachineCreation,
+  STAGING_TEST_MACHINE_CREATION_BRANCH,
   STAGING_AMBIGUITY_JOB_SHORT_ID,
   STAGING_AMBIGUITY_RESOLUTION_PATH,
   STAGING_LEGACY_QR_ID,
