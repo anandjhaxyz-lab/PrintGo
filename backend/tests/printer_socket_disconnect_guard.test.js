@@ -108,6 +108,26 @@ describe('printer socket disconnect availability guard', () => {
     expect(prisma.machine.update).not.toHaveBeenCalled();
   });
 
+  test('does not treat customer session sockets in the shared machine room as active Agents', async () => {
+    await disconnectWith(Promise.resolve([
+      {
+        id: 'customer-session-socket',
+        data: {
+          userType: 'session',
+          machineId: machine.id
+        }
+      }
+    ]));
+
+    const offlineEvents = emitted.filter(({ event, payload }) =>
+      event === 'printer_status_update' &&
+      payload?.machineId === machine.id &&
+      payload?.status === 'AGENT_OFFLINE'
+    );
+
+    expect(offlineEvents.length).toBeGreaterThan(0);
+  });
+
   test('fails safe and does not broadcast OFFLINE when adapter socket lookup fails', async () => {
     await disconnectWith(Promise.reject(new Error('adapter unavailable')));
 
