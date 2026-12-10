@@ -169,6 +169,12 @@ jobs:
           JWT_SECRET: test_jwt_secret_ci_2026
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/printgo_disposable_target?schema=public
 
+      - name: Run Printer Socket Disconnect Guard Regression Tests
+        run: npx jest tests/printer_socket_disconnect_guard.test.js --runInBand --forceExit
+        env:
+          NODE_ENV: test
+          JWT_SECRET: test_jwt_secret_ci_2026
+
       - name: Run Phase 3T Supervised Demo Payment Access Lock Suite (12 Tests)
         run: node tests/phase3t_demo_access_lock.test.js
         env:
