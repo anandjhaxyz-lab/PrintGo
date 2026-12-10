@@ -1111,6 +1111,17 @@ footer a:hover {
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
 }
 
+/* Keep the Jobs Ledger actions reachable on narrow screens. */
+.jobs-table-container {
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+}
+
+.jobs-table {
+  min-width: 1050px;
+}
+
 .admin-table {
   width: 100%;
   border-collapse: collapse;
