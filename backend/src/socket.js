@@ -764,6 +764,27 @@ const setupSockets = (io) => {
       logger.info(`User disconnected: ${socket.id} (Type: ${socket.userType}, Machine: ${socket.machineId || 'none'}, Reason: ${reason || 'unknown'})`);
       if (socket.userType === 'printer' && socket.machineId) {
         try {
+          // Socket.IO removes the disconnecting socket from its room before this
+          // event. Query the room through the adapter so this also works when
+          // sockets are distributed across multiple backend instances.
+          const activePrinterSockets = await io
+            .in(`machine_${socket.machineId}`)
+            .fetchSockets();
+          const hasOtherActivePrinterSocket = activePrinterSockets.some((candidate) =>
+            candidate.id !== socket.id &&
+            candidate.userType === 'printer' &&
+            candidate.machineId === socket.machineId
+          );
+
+          // A stale/replaced socket must never mark a machine offline while a
+          // newer authenticated Agent socket is still connected.
+          if (hasOtherActivePrinterSocket) {
+            logger.info(
+              `Skipping stale printer disconnect broadcast for machine ${socket.machineId}; another Agent socket is active.`
+            );
+            return;
+          }
+
           const machine = await prisma.machine.findUnique({
             where: { id: socket.machineId }
           });
