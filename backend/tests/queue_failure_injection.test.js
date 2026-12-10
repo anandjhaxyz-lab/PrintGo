@@ -670,7 +670,7 @@ async function runTests() {
 
     // 3. Simulate crash before ptp.print() is executed: process exits.
     // 4. Agent restarts: new Agent instance loads from same disk journal:
-    const restartedJournal = new JobJournal(tempJournalPath);
+    const restartedJournal = new JobJournal(tempJournalPath, { markerPath: agentJournal.markerPath, checkKeys: false, checkSecret: false });
     const restartedEntry = restartedJournal.getJob(shortId);
     assert.strictEqual(restartedEntry.state, 'DISPATCH_INTENT', 'Journal persisted DISPATCH_INTENT across restart');
 
@@ -752,7 +752,7 @@ async function runTests() {
     agentJournal.recordSpoolerAccepted(shortId);
 
     // Simulate crash before spooler polling records COMPLETED_LOCALLY
-    const restartedJournal = new JobJournal(tempJournalPath);
+    const restartedJournal = new JobJournal(tempJournalPath, { markerPath: agentJournal.markerPath, checkKeys: false, checkSecret: false });
     const restartedEntry = restartedJournal.getJob(shortId);
     assert.strictEqual(restartedEntry.state, 'SPOOLER_ACCEPTED');
 
@@ -818,7 +818,7 @@ async function runTests() {
     // Agent downloaded file, recorded RECEIVED, but crashed before DISPATCH_INTENT
     agentJournal.recordReceived(shortId, { originalName: 'test_doc.pdf' });
 
-    const restartedJournal = new JobJournal(tempJournalPath);
+    const restartedJournal = new JobJournal(tempJournalPath, { markerPath: agentJournal.markerPath, checkKeys: false, checkSecret: false });
     const restartedEntry = restartedJournal.getJob(shortId);
     assert.strictEqual(restartedEntry.state, 'RECEIVED');
 
@@ -876,7 +876,9 @@ async function runTests() {
     // L2. Corrupted JSON file:
     const corruptFilePath = path.join(testDir, 'corrupt.journal.json');
     fs.writeFileSync(corruptFilePath, '{"jobs": { "job1": { "state": "DISPA... [TRUNCATED]', 'utf8');
-    const jCorrupt = new JobJournal(corruptFilePath);
+    const corruptMarkerPath = path.join(testDir, '.installation_marker');
+    fs.writeFileSync(corruptMarkerPath, JSON.stringify({ installationId: 'qfi-corrupt-fixture-installation' }), 'utf8');
+    const jCorrupt = new JobJournal(corruptFilePath, { markerPath: corruptMarkerPath, checkKeys: false });
     assert.strictEqual(jCorrupt.isCorrupted, true, 'Corrupted JSON correctly flags isCorrupted = true');
     assert.ok(jCorrupt.corruptionReason.includes('Journal read/parse failed'));
 
@@ -889,7 +891,7 @@ async function runTests() {
     // L4. Schema version mismatch:
     const futureVerFilePath = path.join(testDir, 'future_ver.journal.json');
     fs.writeFileSync(futureVerFilePath, JSON.stringify({ version: 99, jobs: {} }), 'utf8');
-    const jFuture = new JobJournal(futureVerFilePath);
+    const jFuture = new JobJournal(futureVerFilePath, { markerPath: corruptMarkerPath, checkKeys: false });
     assert.strictEqual(jFuture.isCorrupted, true, 'Future schema version flags isCorrupted = true');
     assert.ok(jFuture.corruptionReason.includes('Unsupported journal schema version: 99'));
 

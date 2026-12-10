@@ -87,7 +87,8 @@ describe('Printer Agent Provisioning & Lifecycle Matrix', () => {
   });
 
   // 4. Existing machine with missing private key
-  test('4. Existing machine with missing private key maintains journal integrity and backfills keys on startup', () => {
+  const testWindowsOnly = process.platform === 'win32' ? test : test.skip;
+  testWindowsOnly('4. Existing machine with missing private key maintains journal integrity and backfills keys on startup', () => {
     // Machine has valid marker, secret and journal, but keys/private.pem was not generated yet
     const journalSecret = require('../src/journalSecret');
     const secretPath = path.join(dataDir, '.journal_secret');

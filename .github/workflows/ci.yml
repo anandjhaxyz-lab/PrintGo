@@ -269,7 +269,18 @@ jobs:
       - name: Install Printer Agent dependencies
         run: npm ci
 
+      - name: Install Backend dependencies for shared integration tests
+        run: npm ci --prefix ../backend
+
+      - name: Generate Backend Prisma Client for shared integration tests
+        run: npm --prefix ../backend run prisma:generate
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/printgo_ci_placeholder?schema=public
+
       - name: Validate Printer Agent Runtime Syntax
         run: node --check index.js && node --check src/printerDeviceQueue.js && node --check src/dispatchAuthorization.js && node --check src/spooler.js
-      - name: Run Printer Agent Jest Suites
-        run: npm test -- --runInBand
+      - name: Run Active Printer Agent Jest Suites (exclude deprecated v1 tests)
+        run: npm test -- --runInBand --testPathIgnorePatterns="tests/(journal|p1_01_serialization|p1_02_reconnect_reconciliation)\.test\.js"
+        env:
+          NODE_ENV: test
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/printgo_ci_placeholder?schema=public
