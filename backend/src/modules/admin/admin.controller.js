@@ -17,7 +17,7 @@ exports.getStats = async (req, res, next) => {
     const totalCompanies = await prisma.company.count();
     const totalMachines = await prisma.machine.count();
     const totalUsers = await prisma.user.count();
-    const totalJobs = await prisma.printJob.count();
+    const totalJobs = await prisma.printJob.count({ where: { isTest: false } });
     
     // Revenue stats
     const successfulPayments = await prisma.payment.aggregate({
@@ -696,6 +696,62 @@ exports.confirmManualCashReturn = async (req, res, next) => {
         ? `Manual cash return for job ${req.params.shortId} was already recorded.`
         : `Physical cash return recorded for job ${req.params.shortId}.`,
       ...safeResult
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+exports.createTestPrintJob = async (req, res, next) => {
+  try {
+    const { createAuditableTestPrintJob } = require('../../services/printerDeviceTestPrint.service');
+    const baseUrl = req.get('host') ? `${req.protocol}://${req.get('host')}` : '';
+    const result = await createAuditableTestPrintJob({
+      printerDeviceId: req.params.id,
+      reason: req.body.reason,
+      idempotencyKey: req.body.idempotencyKey,
+      user: req.user,
+      ipAddress: req.ip,
+      baseUrl,
+      io: req.app.get('io')
+    });
+
+    if (result.blockedInQueue && !result.retryable) {
+      return res.status(409).json({
+        success: false,
+        retryable: false,
+        enqueueFailed: true,
+        blockedInQueue: true,
+        idempotentReplay: result.idempotentReplay,
+        dispatchState: result.dispatchState,
+        queueState: result.queueState || null,
+        shortId: result.job.shortId,
+        job: result.job,
+        error: result.enqueueError || `Test print job ${result.job.shortId} is blocked in queue (${result.dispatchState}). Automatic reprint refused.`
+      });
+    }
+
+    if (result.enqueueFailed) {
+      return res.status(202).json({
+        success: true,
+        retryable: Boolean(result.retryable),
+        enqueueFailed: true,
+        idempotentReplay: result.idempotentReplay,
+        dispatchState: result.dispatchState,
+        queueState: result.queueState || null,
+        shortId: result.job.shortId,
+        job: result.job,
+        message: `Test print job ${result.job.shortId} is in ${result.job.status} state, but queue dispatch could not be confirmed (${result.dispatchState}). Retry this endpoint with the same idempotencyKey.`
+      });
+    }
+
+    return res.status(result.idempotentReplay ? 200 : 201).json({
+      success: true,
+      idempotentReplay: result.idempotentReplay,
+      dispatchState: result.dispatchState,
+      queueState: result.queueState || null,
+      shortId: result.job.shortId,
+      job: result.job
     });
   } catch (error) {
     next(error);

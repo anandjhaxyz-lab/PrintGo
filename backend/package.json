@@ -59,5 +59,15 @@
     "moduleNameMapper": {
       "^uuid$": "<rootDir>/tests/__mocks__/uuid.js"
     }
+  },
+  "allowScripts": {
+    "@prisma/client@5.22.0": true,
+    "@prisma/engines@5.22.0": true,
+    "bcrypt@6.0.0": true,
+    "prisma@5.22.0": true,
+    "unrs-resolver@1.12.2": true,
+    "@sentry/node-cpu-profiler": false,
+    "msgpackr-extract": false,
+    "tesseract.js": false
   }
 }

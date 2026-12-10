@@ -1,6 +1,8 @@
 const express = require('express');
 const { protect, restrictTo } = require('../../middlewares/auth');
 const { readOnlyGuard } = require('../../middlewares/readOnlyGuard');
+const { validate } = require('../../middlewares/validate');
+const { testPrintSchema } = require('../../utils/schemas');
 const adminController = require('./admin.controller');
 
 const router = express.Router();
@@ -215,6 +217,7 @@ router.post('/printer-discoveries/:id/approve', restrictTo('SUPERADMIN', 'FRANCH
 router.post('/printer-devices/:id/disable', restrictTo('SUPERADMIN', 'FRANCHISEE'), printerDiscoveryAdminController.disablePrinterDevice);
 router.post('/printer-devices/:id/enable', restrictTo('SUPERADMIN', 'FRANCHISEE'), printerDiscoveryAdminController.enablePrinterDevice);
 router.post('/printer-devices/:id/remap', restrictTo('SUPERADMIN', 'FRANCHISEE'), printerDiscoveryAdminController.remapPrinterDevice);
+router.post('/printer-devices/:id/test-print', restrictTo('SUPERADMIN'), validate(testPrintSchema), adminController.createTestPrintJob);
 
 router.get('/printer-qrs', restrictTo('SUPERADMIN', 'FRANCHISEE'), printerQrAdminController.listPrinterQrs);
 router.get('/printer-qrs/:id', restrictTo('SUPERADMIN', 'FRANCHISEE'), printerQrAdminController.getPrinterQrById);

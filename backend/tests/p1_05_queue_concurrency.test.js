@@ -188,8 +188,8 @@ describe('P1-05: Queue Dispatch & Concurrency Safety', () => {
 
     // Exactly one call claimed the job
     expect(mockUpdateMany).toHaveBeenCalledTimes(2);
-    expect(res1).not.toBeNull();
-    expect(res2).toBeUndefined(); // processJob reports via side effects and has no return value
+    expect(res1).toEqual({ outcome: 'HANDOFF_SENT', dispatched: true });
+    expect(res2).toEqual({ outcome: 'ALREADY_IN_PROGRESS', dispatched: false });
 
     // Exactly one physical_print_job socket event emitted to machine room
     expect(emittedEvents).toHaveLength(1);
@@ -234,7 +234,7 @@ describe('P1-05: Queue Dispatch & Concurrency Safety', () => {
     mockFindUnique.mockResolvedValueOnce({ id: 'job-uuid-6', status: 'PRINTING' });
 
     const secondRun = await queueService.processJob(shortId);
-    expect(secondRun).toBeUndefined(); // duplicate is refused before any dispatch
+    expect(secondRun).toEqual({ outcome: 'ALREADY_IN_PROGRESS', dispatched: false, currentStatus: 'PRINTING' });
 
     // Still exactly 1 physical dispatch
     expect(emittedEvents).toHaveLength(1);
@@ -249,7 +249,7 @@ describe('P1-05: Queue Dispatch & Concurrency Safety', () => {
 
     const result = await queueService.processJob(shortId);
 
-    expect(result).toBeUndefined(); // processJob has no return-value contract
+    expect(result).toEqual({ outcome: 'NOT_DISPATCHED', dispatched: false, currentStatus: 'COMPLETED' });
     expect(mockUpdateMany).not.toHaveBeenCalled(); // terminal state is rejected before atomic claim
     expect(emittedEvents).toHaveLength(0);
   });
@@ -328,7 +328,7 @@ describe('P1-05: Queue Dispatch & Concurrency Safety', () => {
 
     const result = await queueService.processJob(shortId);
 
-    expect(result).toBeUndefined(); // processJob has no return-value contract
+    expect(result).toEqual({ outcome: 'INVALID_JOB', dispatched: false, reason: 'MISSING_DOCUMENT' });
     expect(mockUpdate).toHaveBeenCalledWith({
       where: { shortId },
       data: { status: 'FAILED' }
@@ -340,22 +340,34 @@ describe('P1-05: Queue Dispatch & Concurrency Safety', () => {
     const shortId = 'job_nomach_11';
 
     mockUpdateMany.mockResolvedValueOnce({ count: 1 });
-    mockFindUnique.mockImplementation(async () => ({
-      id: 'job-uuid-11',
-      shortId,
-      status: 'WAITING',
-      machineId: null, // No printer machine assigned
-      cost: 5.0,
-      document: {
-        filename: 'http://localhost:5000/uploads/doc11.pdf',
-        originalName: 'nomach.pdf'
-      }
-    }));
+    mockFindUnique
+      .mockResolvedValueOnce({
+        id: 'job-uuid-11',
+        shortId,
+        status: 'WAITING',
+        machineId: 'machine_eps_01',
+        cost: 5.0,
+        document: {
+          filename: 'http://localhost:5000/uploads/doc11.pdf',
+          originalName: 'nomach.pdf'
+        }
+      })
+      .mockResolvedValueOnce({
+        id: 'job-uuid-11',
+        shortId,
+        status: 'WAITING',
+        machineId: null, // Machine removed post-claim
+        cost: 5.0,
+        document: {
+          filename: 'http://localhost:5000/uploads/doc11.pdf',
+          originalName: 'nomach.pdf'
+        }
+      });
     mockUpdate.mockResolvedValueOnce({ id: 'job-uuid-11', status: 'FAILED' });
 
     const result = await queueService.processJob(shortId);
 
-    expect(result).toBeUndefined(); // processJob has no return-value contract
+    expect(result).toEqual({ outcome: 'INVALID_JOB', dispatched: false, reason: 'MISSING_MACHINE' });
     expect(mockUpdate).toHaveBeenCalledWith({
       where: { shortId },
       data: { status: 'FAILED' }
