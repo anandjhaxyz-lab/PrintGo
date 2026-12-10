@@ -1,4 +1,4 @@
-const { S3Client, DeleteObjectCommand, GetObjectCommand } = require('@aws-sdk/client-s3');
+const { S3Client, DeleteObjectCommand, GetObjectCommand, PutObjectCommand } = require('@aws-sdk/client-s3');
 const multer = require('multer');
 const multerS3 = require('multer-s3');
 const path = require('path');
@@ -232,9 +232,11 @@ const deleteFile = async (filename) => {
       return true;
     } else {
       // It's a local file
-      const filePath = filename.startsWith('/')
-        ? path.join(__dirname, '..', '..', filename)
-        : path.join(getUploadsDir(), path.basename(filename));
+      const filePath = filename.startsWith('/uploads/')
+        ? path.join(getUploadsDir(), path.basename(filename))
+        : filename.startsWith('/')
+          ? path.join(__dirname, '..', '..', filename)
+          : path.join(getUploadsDir(), path.basename(filename));
 
       if (fs.existsSync(filePath)) {
         await fs.promises.unlink(filePath);
@@ -248,10 +250,49 @@ const deleteFile = async (filename) => {
   }
 };
 
+const saveGeneratedPdfBuffer = async (buffer, { filenamePrefix = 'test_print', baseUrl = '' } = {}) => {
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+    throw new Error('Generated PDF buffer is empty.');
+  }
+
+  const storedBasename = `${filenamePrefix}_${uuidv4()}.pdf`;
+
+  if (useS3) {
+    const key = `uploads/${storedBasename}`;
+    const region = process.env.AWS_REGION || 'ap-south-1';
+    await s3Client.send(new PutObjectCommand({
+      Bucket: process.env.AWS_S3_BUCKET,
+      Key: key,
+      Body: buffer,
+      ContentType: 'application/pdf'
+    }));
+    return {
+      filename: `https://${process.env.AWS_S3_BUCKET}.s3.${region}.amazonaws.com/${key}`,
+      size: buffer.length,
+      storage: 's3'
+    };
+  }
+
+  const uploadDir = getUploadsDir();
+  if (!fs.existsSync(uploadDir)) {
+    fs.mkdirSync(uploadDir, { recursive: true });
+  }
+  const diskPath = path.join(uploadDir, storedBasename);
+  await fs.promises.writeFile(diskPath, buffer);
+  const normalizedBaseUrl = typeof baseUrl === 'string' ? baseUrl.replace(/\/+$/, '') : '';
+  return {
+    filename: normalizedBaseUrl ? `${normalizedBaseUrl}/uploads/${storedBasename}` : `/uploads/${storedBasename}`,
+    size: buffer.length,
+    storage: 'local',
+    diskPath
+  };
+};
+
 module.exports = {
   getUploadsDir,
   getAdsUploadsDir,
   getStorage,
+  saveGeneratedPdfBuffer,
   deleteFile,
   validateMediaFileSignature,
   useS3

@@ -227,8 +227,9 @@ const getOverviewStats = async (user, query = {}) => {
 
   const offlinePrinters = totalPrinters - activePrinters;
 
-  // Jobs filter
+  // Jobs filter (exclude diagnostic isTest=true jobs from commercial metrics)
   const jobWhere = {
+    isTest: false,
     createdAt: { gte: startDate, lte: endDate }
   };
   if (user && user.role === 'FRANCHISEE') {
@@ -389,6 +390,7 @@ const getSalesChartsData = async (user, query = {}) => {
   const machineIds = machines.map(m => m.id);
 
   const jobWhere = {
+    isTest: false,
     createdAt: { gte: startDate, lte: endDate }
   };
   if (user && user.role === 'FRANCHISEE') {
@@ -865,7 +867,7 @@ const exportReportCsv = async (user, reportType, query = {}) => {
       break;
     }
     case 'jobs': {
-      const jobWhere = { createdAt: { gte: startDate, lte: endDate } };
+      const jobWhere = { isTest: false, createdAt: { gte: startDate, lte: endDate } };
       if (user && user.role === 'FRANCHISEE') {
         jobWhere.machine = { companyId: user.companyId };
       }

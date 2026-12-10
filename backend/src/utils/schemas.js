@@ -145,6 +145,17 @@ const cancelSubscriptionSchema = z.object({
   }).strip(),
 });
 
+const testPrintSchema = z.object({
+  body: z.object({
+    reason: z.string().trim().min(10, 'Reason must be at least 10 characters').max(500, 'Reason cannot exceed 500 characters'),
+    idempotencyKey: z.string().trim().min(8, 'idempotencyKey must be 8 to 128 characters').max(128, 'idempotencyKey must be 8 to 128 characters').regex(/^[A-Za-z0-9_.:-]+$/, 'idempotencyKey contains invalid characters'),
+  }).strict(),
+  query: z.any(),
+  params: z.object({
+    id: z.string().uuid(),
+  }).strip(),
+});
+
 module.exports = {
   loginSchema,
   sessionSchema,
@@ -156,4 +167,5 @@ module.exports = {
   createCompanySchema,
   createSubscriptionSchema,
   cancelSubscriptionSchema,
+  testPrintSchema,
 };
