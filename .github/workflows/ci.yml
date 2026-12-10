@@ -19,6 +19,7 @@ on:
       - fix/staging-agent-handshake-compat
       - fix/staging-legacy-qr-revoke-guard
       - release/production-promotion-20261202
+      - release/phase4-qr-flow-2026-12-08
   pull_request:
     branches:
       - main
