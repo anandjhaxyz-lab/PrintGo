@@ -86,6 +86,12 @@ const setupSockets = (io) => {
     logger.info(`A client connected: ${socket.id} (Type: ${socket.userType})`);
 
     if (socket.userType === 'printer') {
+      // Persist the authenticated identity in Socket.IO's serializable data bag.
+      // The Redis adapter exposes RemoteSocket.data from fetchSockets(), not
+      // arbitrary custom properties attached directly to the Socket instance.
+      socket.data = socket.data || {};
+      socket.data.userType = socket.userType;
+      socket.data.machineId = socket.machineId;
       socket.join(`machine_${socket.machineId}`);
       // Notify the printer it successfully registered
       socket.emit('printer_registered_success', { machineId: socket.machineId, name: socket.machineName });
@@ -770,11 +776,13 @@ const setupSockets = (io) => {
           const activePrinterSockets = await io
             .in(`machine_${socket.machineId}`)
             .fetchSockets();
-          const hasOtherActivePrinterSocket = activePrinterSockets.some((candidate) =>
-            candidate.id !== socket.id &&
-            candidate.userType === 'printer' &&
-            candidate.machineId === socket.machineId
-          );
+          const hasOtherActivePrinterSocket = activePrinterSockets.some((candidate) => {
+            const candidateUserType = candidate.data?.userType || candidate.userType;
+            const candidateMachineId = candidate.data?.machineId || candidate.machineId;
+            return candidate.id !== socket.id &&
+              candidateUserType === 'printer' &&
+              candidateMachineId === socket.machineId;
+          });
 
           // A stale/replaced socket must never mark a machine offline while a
           // newer authenticated Agent socket is still connected.
