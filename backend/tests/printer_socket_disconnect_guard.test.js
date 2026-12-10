@@ -128,6 +128,35 @@ describe('printer socket disconnect availability guard', () => {
     expect(offlineEvents.length).toBeGreaterThan(0);
   });
 
+  test('rechecks after the grace period when a replacement Agent connects during disconnect handling', async () => {
+    let lookupCount = 0;
+    mockIo.in.mockImplementation(() => ({
+      fetchSockets: jest.fn(async () => {
+        lookupCount += 1;
+        if (lookupCount === 1) return [];
+        return [{
+          id: 'late-replacement-printer-socket',
+          data: { userType: 'printer', machineId: machine.id }
+        }];
+      })
+    }));
+    setupSockets(mockIo);
+
+    const { socket, handlers } = createPrinterSocket();
+    connectionHandler(socket);
+    await handlers.disconnect('ping timeout');
+
+    const offlineEvents = emitted.filter(({ event, payload }) =>
+      event === 'printer_status_update' &&
+      payload?.machineId === machine.id &&
+      payload?.status === 'AGENT_OFFLINE'
+    );
+
+    expect(lookupCount).toBe(2);
+    expect(offlineEvents).toHaveLength(0);
+    expect(prisma.machine.update).not.toHaveBeenCalled();
+  });
+
   test('fails safe and does not broadcast OFFLINE when adapter socket lookup fails', async () => {
     await disconnectWith(Promise.reject(new Error('adapter unavailable')));
 
