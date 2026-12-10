@@ -77,8 +77,10 @@ describe('printer socket disconnect availability guard', () => {
     await disconnectWith(Promise.resolve([
       {
         id: 'replacement-printer-socket',
-        userType: 'printer',
-        machineId: machine.id
+        data: {
+          userType: 'printer',
+          machineId: machine.id
+        }
       }
     ]));
 
