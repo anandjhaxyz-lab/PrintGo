@@ -177,6 +177,26 @@ const getInstallationKey = async (req, res, next) => {
   }
 };
 
+const rotateMachineKey = async (req, res, next) => {
+  try {
+    const result = await machinesService.rotateMachineKey(
+      req.params.id,
+      req.body.reason,
+      req.user,
+      req.app.get('io'),
+      req.ip
+    );
+    res.status(200).json({
+      success: true,
+      machine: result.machine,
+      machineKey: result.machineKey,
+      message: 'Machine key rotated. Update the physical agent .env with the new machineKey; previous agent sessions have been disconnected.'
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
 module.exports = {
   getMachines,
   createMachine,
@@ -191,5 +211,6 @@ module.exports = {
   getPaymentMode,
   issueEnrollmentChallenge,
   enrollInstallationKey,
-  getInstallationKey
+  getInstallationKey,
+  rotateMachineKey
 };
