@@ -86,6 +86,12 @@ const setupSockets = (io) => {
     logger.info(`A client connected: ${socket.id} (Type: ${socket.userType})`);
 
     if (socket.userType === 'printer') {
+      // Persist the authenticated identity in Socket.IO's serializable data bag.
+      // The Redis adapter exposes RemoteSocket.data from fetchSockets(), not
+      // arbitrary custom properties attached directly to the Socket instance.
+      socket.data = socket.data || {};
+      socket.data.userType = socket.userType;
+      socket.data.machineId = socket.machineId;
       socket.join(`machine_${socket.machineId}`);
       // Notify the printer it successfully registered
       socket.emit('printer_registered_success', { machineId: socket.machineId, name: socket.machineName });
@@ -764,6 +770,42 @@ const setupSockets = (io) => {
       logger.info(`User disconnected: ${socket.id} (Type: ${socket.userType}, Machine: ${socket.machineId || 'none'}, Reason: ${reason || 'unknown'})`);
       if (socket.userType === 'printer' && socket.machineId) {
         try {
+          // Socket.IO removes the disconnecting socket from its room before this
+          // event. Query the room through the adapter so this also works when
+          // sockets are distributed across multiple backend instances.
+          const hasOtherActivePrinterSocket = async () => {
+            const activePrinterSockets = await io
+              .in(`machine_${socket.machineId}`)
+              .fetchSockets();
+            return activePrinterSockets.some((candidate) => {
+              const candidateUserType = candidate.data?.userType || candidate.userType;
+              const candidateMachineId = candidate.data?.machineId || candidate.machineId;
+              return candidate.id !== socket.id &&
+                candidateUserType === 'printer' &&
+                candidateMachineId === socket.machineId;
+            });
+          };
+
+          // Give a replacement Agent a brief opportunity to finish its
+          // authenticated connection and room join before deciding availability.
+          // Recheck through the adapter to reduce the connect/disconnect race
+          // across backend instances.
+          if (await hasOtherActivePrinterSocket()) {
+            logger.info(
+              `Skipping stale printer disconnect broadcast for machine ${socket.machineId}; another Agent socket is active.`
+            );
+            return;
+          }
+
+          await new Promise((resolve) => setTimeout(resolve, 500));
+
+          if (await hasOtherActivePrinterSocket()) {
+            logger.info(
+              `Skipping stale printer disconnect broadcast for machine ${socket.machineId}; replacement Agent became active during disconnect grace period.`
+            );
+            return;
+          }
+
           const machine = await prisma.machine.findUnique({
             where: { id: socket.machineId }
           });
