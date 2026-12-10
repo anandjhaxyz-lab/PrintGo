@@ -434,16 +434,16 @@ export const JobsView = ({ jobs, machines, onRefresh, onReconcileJob }) => {
             {reconcileState.error && <div role="alert" style={{ color: '#b91c1c', marginBottom: 10 }}>{reconcileState.error}</div>}
             <label htmlFor="reconcile-outcome">Verified outcome</label>
             <select id="reconcile-outcome" className="admin-input" value={reconcileState.outcome} disabled={reconcileState.submitting} onChange={event => setReconcileState(prev => ({ ...prev, outcome: event.target.value, physicalConfirmed: false, error: '' }))}>
-              <option value="FAILED">FAILED ΓÇö paper did not print / failure confirmed</option>
-              <option value="COMPLETED">COMPLETED ΓÇö physical print verified</option>
+              <option value="FAILED">FAILED — paper did not print / failure confirmed</option>
+              <option value="COMPLETED">COMPLETED — physical print verified</option>
             </select>
             {reconcileState.outcome === 'COMPLETED' && <label style={{ display: 'block', margin: '10px 0' }}><input type="checkbox" checked={reconcileState.physicalConfirmed} disabled={reconcileState.submitting} onChange={event => setReconcileState(prev => ({ ...prev, physicalConfirmed: event.target.checked, error: '' }))} /> I physically verified that the customer's document came out of the printer.</label>}
-            <label htmlFor="reconcile-reason">Operator reason (10ΓÇô500 characters)</label>
+            <label htmlFor="reconcile-reason">Operator reason (10–500 characters)</label>
             <textarea id="reconcile-reason" className="admin-input" rows={4} maxLength={500} value={reconcileState.reason} disabled={reconcileState.submitting} onChange={event => setReconcileState(prev => ({ ...prev, reason: event.target.value, error: '' }))} style={{ width: '100%' }} />
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 14 }}>
               <button type="button" className="btn" disabled={reconcileState.submitting} onClick={() => setReconcileState({ job: null, outcome: 'FAILED', reason: '', physicalConfirmed: false, submitting: false, error: '' })}>Cancel</button>
               <button type="button" disabled={reconcileState.submitting || reconcileState.reason.trim().length < 10 || (reconcileState.outcome === 'COMPLETED' && !reconcileState.physicalConfirmed)} onClick={submitReconciliation}>
-                {reconcileState.submitting ? 'SavingΓÇª' : 'Save audited outcome'}
+                {reconcileState.submitting ? 'Saving…' : 'Save audited outcome'}
               </button>
             </div>
           </div>
