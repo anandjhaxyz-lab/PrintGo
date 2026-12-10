@@ -6,6 +6,7 @@ describe('printer socket disconnect availability guard', () => {
   let emitted;
   let mockIo;
   let machineLookup;
+  let machineUpdate;
   let jobLookup;
 
   const machine = {
@@ -42,6 +43,7 @@ describe('printer socket disconnect availability guard', () => {
     connectionHandler = null;
 
     machineLookup = jest.spyOn(prisma.machine, 'findUnique').mockResolvedValue(machine);
+    machineUpdate = jest.spyOn(prisma.machine, 'update').mockResolvedValue(machine);
     jobLookup = jest.spyOn(prisma.printJob, 'findMany').mockResolvedValue([]);
 
     mockIo = {
