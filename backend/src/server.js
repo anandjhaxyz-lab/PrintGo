@@ -332,6 +332,7 @@ const jobsRoutes = require('./modules/jobs/jobs.routes');
 const uploadRoutes = require('./modules/upload/upload.routes');
 const machinesRoutes = require('./modules/machines/machines.routes');
 const productionBootstrapRoutes = require('./modules/machines/productionBootstrap.routes');
+const stagingMachineKeyRecoveryRoutes = require('./modules/machines/stagingMachineKeyRecovery.routes');
 const companiesRoutes = require('./modules/companies/companies.routes');
 const paymentsRoutes = require('./modules/payments/payments.routes');
 const subscriptionsRoutes = require('./modules/subscriptions/subscriptions.routes');
@@ -344,6 +345,8 @@ app.use('/api/upload', uploadRoutes);
 app.use('/api/machines', machinesRoutes);
 // Temporary, expiring, token-gated Production provisioning channel. Disabled when its short-lived token is absent.
 app.use('/api/internal-provisioning', productionBootstrapRoutes);
+// Fixed-target Staging-only encrypted recovery; fail-closed outside the exact Staging service.
+app.use('/api/internal-staging-recovery', stagingMachineKeyRecoveryRoutes);
 app.use('/api/companies', companiesRoutes);
 app.use('/api/payments', paymentsRoutes);
 app.use('/api/subscriptions', subscriptionsRoutes);
