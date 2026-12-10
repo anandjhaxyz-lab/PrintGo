@@ -35,6 +35,7 @@ on:
       - fix/staging-agent-handshake-compat
       - fix/p1-production-blockers
       - fix/production-agent-socket-diagnostics
+      - release/phase4-qr-flow-2026-12-08
 
 jobs:
   # =========================================================================
