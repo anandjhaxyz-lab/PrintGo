@@ -20,7 +20,7 @@ services:
       - key: NODE_ENV
         value: production
       - key: NODE_VERSION
-        value: 20.x
+        value: 24.22.1
       - key: PORT
         value: 10000
       - key: DATABASE_URL
@@ -82,7 +82,7 @@ services:
         destination: /index.html
     envVars:
       - key: VITE_API_URL
-        # Set to the deployed staging backend URL (e.g. https://printgo-backend-staging.onrender.com)
+        # Set to the deployed staging customer frontend URL (e.g. https://printgo-backend-staging.onrender.com)
         sync: false
       - key: VITE_APP_MODE
         value: admin
