@@ -42,11 +42,15 @@ function buildAgentHello(options = {}) {
   const isWindows10Or11 = Number.isFinite(majorVersion) && majorVersion >= 10;
   const supportsMultiPrinter = platform === 'win32' && arch === 'x64' && isWindows10Or11;
   const installationId = options.installationId || readInstallationId(options.markerPath);
+  const connectionId = typeof options.connectionId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(options.connectionId)
+    ? options.connectionId
+    : null;
 
   return {
     protocolVersion: AGENT_PROTOCOL_VERSION,
     agentVersion: typeof options.agentVersion === 'string' ? options.agentVersion.slice(0, 32) : 'unknown',
     installationId,
+    ...(connectionId ? { connectionId } : {}),
     journalSchemaVersion: Number.isInteger(options.journalSchemaVersion)
       ? options.journalSchemaVersion
       : JOURNAL_SCHEMA_VERSION,
