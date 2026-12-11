@@ -103,6 +103,30 @@ function validatePrinterDeviceRegistry(payload, expectedMachineId) {
       throw new AgentProtocolError('INVALID_DEVICE_STATUS', 'PrinterDevice registry contains an invalid lifecycle status.');
     }
 
+    const portName = device.portName === null || device.portName === undefined
+      ? null
+      : typeof device.portName === 'string' ? device.portName.trim() : null;
+    if (device.portName !== null && device.portName !== undefined && (
+      typeof device.portName !== 'string' ||
+      !portName ||
+      portName.length > 256 ||
+      /[\u0000-\u001f\u007f]/.test(portName)
+    )) {
+      throw new AgentProtocolError('INVALID_PORT_NAME', 'PrinterDevice registry contains an invalid Windows port name.');
+    }
+
+    const connectionType = device.connectionType === null || device.connectionType === undefined
+      ? null
+      : typeof device.connectionType === 'string' ? device.connectionType.trim() : null;
+    if (device.connectionType !== null && device.connectionType !== undefined && (
+      typeof device.connectionType !== 'string' ||
+      !connectionType ||
+      connectionType.length > 32 ||
+      !['USB', 'Network', 'Unknown'].includes(connectionType)
+    )) {
+      throw new AgentProtocolError('INVALID_CONNECTION_TYPE', 'PrinterDevice registry contains an invalid connection type.');
+    }
+
     const queueKey = windowsPrinterName.toLowerCase();
     if (seenIds.has(id) || seenQueues.has(queueKey)) {
       throw new AgentProtocolError('DUPLICATE_DEVICE_BINDING', 'PrinterDevice registry contains duplicate device or queue bindings.');
@@ -114,6 +138,8 @@ function validatePrinterDeviceRegistry(payload, expectedMachineId) {
       id,
       displayName: typeof device.displayName === 'string' ? device.displayName.slice(0, 256) : windowsPrinterName,
       windowsPrinterName,
+      portName,
+      connectionType,
       status: device.status,
       approvedAt: typeof device.approvedAt === 'string' && device.approvedAt.trim() ? device.approvedAt : null,
       sortOrder: Number.isFinite(device.sortOrder) ? device.sortOrder : 0

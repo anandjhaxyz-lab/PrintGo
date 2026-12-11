@@ -22,6 +22,36 @@ const ALLOWED_CASH_MUTATION_PATTERNS = [
 
 const STAGING_PRINTER_APPROVAL_PATTERN = /^\/api\/admin\/printer-discoveries\/[a-zA-Z0-9_-]+\/approve$/;
 // One-device emergency staging exception. Immutable ID read from staging DB.
+// Exact Epson-only staging remap exception for the approved Hyderabad printer.
+const STAGING_EPSON_REMAP_DEVICE_ID = '619665e1-3c64-44eb-8f57-cb8c3c895e9b';
+const STAGING_EPSON_REMAP_GIT_BRANCH = 'release/phase4-qr-flow-2026-12-08';
+const STAGING_EPSON_REMAP_PATH = `/api/admin/printer-devices/${STAGING_EPSON_REMAP_DEVICE_ID}/remap`;
+
+const isAllowedStagingEpsonRemap = (req) => {
+  if (!req || typeof req !== 'object') return false;
+  if (process.env.APP_ENV !== 'staging') return false;
+  if (process.env.RENDER !== 'true') return false;
+  if (process.env.RENDER_SERVICE_ID !== STAGING_SERVICE_ID) return false;
+  if (process.env.RENDER_SERVICE_NAME !== STAGING_SERVICE_NAME) return false;
+  if (process.env.RENDER_GIT_BRANCH !== STAGING_EPSON_REMAP_GIT_BRANCH) return false;
+  if (process.env.STAGING_EPSON_REMAP_ENABLED !== 'true') return false;
+  if ((req.method || '').toUpperCase() !== 'POST') return false;
+  if (getCleanPath(req) !== STAGING_EPSON_REMAP_PATH) return false;
+
+  const role = req.user?.role;
+  if (role !== 'SUPERADMIN' && role !== 'FRANCHISEE') return false;
+  if (typeof req.user?.id !== 'string' || !req.user.id.trim()) return false;
+
+  const body = req.body;
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
+  const keys = Object.keys(body).sort();
+  if (keys.length !== 2 || keys[0] !== 'discoveryId' || keys[1] !== 'reason') return false;
+  if (typeof body.discoveryId !== 'string' || !body.discoveryId.trim() || body.discoveryId.trim().length > 128) return false;
+  if (typeof body.reason !== 'string' || body.reason.trim().length < 10 || body.reason.trim().length > 500) return false;
+
+  logger?.warn?.(`[READ_ONLY_GUARD] Authorized exact staging Epson remap exception for ${STAGING_EPSON_REMAP_DEVICE_ID} by role ${role}.`);
+  return true;
+};
 const STAGING_CANON_DISABLE_DEVICE_ID = '114c0092-e3c6-4432-b17f-e7c6f42ec334';
 const STAGING_CANON_DISABLE_GIT_BRANCH = 'fix/staging-canon-disable-minimal';
 const STAGING_CANON_DISABLE_PATH = '/api/admin/printer-devices/' + STAGING_CANON_DISABLE_DEVICE_ID + '/disable';
@@ -396,6 +426,10 @@ const readOnlyGuard = (req, res, next) => {
         return next();
       }
 
+      if (isAllowedStagingEpsonRemap(req)) {
+        return next();
+      }
+
       if (isAllowedStagingCanonDisable(req)) {
         return next();
       }
@@ -434,6 +468,9 @@ module.exports = {
   PRODUCTION_MANUAL_CASH_RETURN_GIT_BRANCH,
   isAllowedStagingPaymentModeConfig,
   isAllowedStagingPrinterApproval,
+  isAllowedStagingEpsonRemap,
+  STAGING_EPSON_REMAP_DEVICE_ID,
+  STAGING_EPSON_REMAP_GIT_BRANCH,
   isAllowedStagingCanonDisable,
   isAllowedStagingDeviceQrCreation,
   isAllowedStagingLegacyQrRevoke,

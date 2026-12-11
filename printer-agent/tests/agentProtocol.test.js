@@ -66,6 +66,8 @@ describe('Printer Agent protocol helpers', () => {
         id: 'device-1',
         displayName: 'Epson Counter',
         windowsPrinterName: 'EPSON L6460 Series',
+        portName: '192.168.1.7',
+        connectionType: 'Network',
         status: 'ACTIVE',
         approvedAt: '2026-11-19T00:00:00.000Z',
         sortOrder: 1
@@ -75,9 +77,56 @@ describe('Printer Agent protocol helpers', () => {
     expect(result).toEqual([expect.objectContaining({
       id: 'device-1',
       windowsPrinterName: 'EPSON L6460 Series',
+      portName: '192.168.1.7',
+      connectionType: 'Network',
       status: 'ACTIVE',
       approvedAt: '2026-11-19T00:00:00.000Z'
     })]);
+  });
+
+
+  test('preserves approved Windows port binding and rejects malformed binding metadata', () => {
+    const [device] = validatePrinterDeviceRegistry({
+      protocolVersion: 1,
+      machineId: 'machine-a',
+      devices: [{
+        id: 'device-1',
+        windowsPrinterName: 'HP LaserJet',
+        portName: 'USB011',
+        connectionType: 'USB',
+        status: 'ACTIVE',
+        approvedAt: '2026-11-19T00:00:00.000Z'
+      }]
+    }, 'machine-a');
+
+    expect(device).toEqual(expect.objectContaining({
+      portName: 'USB011',
+      connectionType: 'USB'
+    }));
+
+    expect(() => validatePrinterDeviceRegistry({
+      protocolVersion: 1,
+      machineId: 'machine-a',
+      devices: [{
+        id: 'device-2',
+        windowsPrinterName: 'Bad Port',
+        portName: 'USB001\u0000',
+        connectionType: 'USB',
+        status: 'ACTIVE'
+      }]
+    }, 'machine-a')).toThrow(expect.objectContaining({ code: 'INVALID_PORT_NAME' }));
+
+    expect(() => validatePrinterDeviceRegistry({
+      protocolVersion: 1,
+      machineId: 'machine-a',
+      devices: [{
+        id: 'device-3',
+        windowsPrinterName: 'Bad Type',
+        portName: 'USB001',
+        connectionType: 'Bluetooth',
+        status: 'ACTIVE'
+      }]
+    }, 'machine-a')).toThrow(expect.objectContaining({ code: 'INVALID_CONNECTION_TYPE' }));
   });
 
   test('rejects a registry for another machine and unsupported protocol', () => {
