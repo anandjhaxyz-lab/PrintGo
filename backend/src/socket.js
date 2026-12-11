@@ -762,6 +762,9 @@ const setupSockets = (io) => {
     socket.on('disconnect', async (reason) => {
       // Diagnostic only: log Socket.IO close reason; never log auth data or payloads.
       logger.info(`User disconnected: ${socket.id} (Type: ${socket.userType}, Machine: ${socket.machineId || 'none'}, Reason: ${reason || 'unknown'})`);
+      if (socket.userType === 'printer') {
+        logger.info(`[SOCKET_DIAG] Printer socket closed (machineId=${socket.machineId || 'none'}, connectionId=${socket.agentProtocol?.connectionId || 'not-negotiated'}, reason=${String(reason || 'unknown').slice(0, 80)}).`);
+      }
       if (socket.userType === 'printer' && socket.machineId) {
         try {
           const machine = await prisma.machine.findUnique({
