@@ -120,7 +120,7 @@ const agentConnectionId = crypto.randomUUID();
 const observedSocketEngines = new WeakSet();
 
 const attachSocketEngineDiagnostics = () => {
-  const engine = socket.io?.engine;
+  const engine = socket && socket.io && socket.io.engine;
   if (!engine || observedSocketEngines.has(engine)) return;
   observedSocketEngines.add(engine);
 
