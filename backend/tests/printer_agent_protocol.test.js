@@ -1274,7 +1274,16 @@ describe('Printer Discovery Admin Controller — Fleet Synchronization Integrati
     next = jest.fn();
   });
 
+  let remapEnvSnapshot = null;
+
   afterEach(() => {
+    if (remapEnvSnapshot) {
+      for (const [key, value] of Object.entries(remapEnvSnapshot)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      remapEnvSnapshot = null;
+    }
     jest.restoreAllMocks();
   });
 
@@ -1358,6 +1367,14 @@ describe('Printer Discovery Admin Controller — Fleet Synchronization Integrati
   });
 
   test('remapPrinterDevice triggers fleet synchronization push after remapping queue', async () => {
+    // Exercise fleet synchronization only after satisfying the controller's exact Staging gate.
+    const envKeys = ['APP_ENV', 'RENDER', 'RENDER_SERVICE_ID', 'RENDER_SERVICE_NAME', 'RENDER_GIT_BRANCH', 'STAGING_EPSON_REMAP_ENABLED'];
+    remapEnvSnapshot = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]));
+    Object.assign(process.env, { APP_ENV: 'staging', RENDER: 'true', RENDER_SERVICE_ID: 'srv-dbqpapon74is73csbc80', RENDER_SERVICE_NAME: 'printgo-backend-staging', RENDER_GIT_BRANCH: 'release/phase4-qr-flow-2026-12-08', STAGING_EPSON_REMAP_ENABLED: 'true' });
+    req.method = 'POST';
+    req.params.id = '619665e1-3c64-44eb-8f57-cb8c3c895e9b';
+    req.originalUrl = '/api/admin/printer-devices/619665e1-3c64-44eb-8f57-cb8c3c895e9b/remap';
+    req.body = { discoveryId: 'discovery-fresh', reason: 'Verified Epson queue mapping for fleet synchronization test' };
     jest.spyOn(printerDeviceAdminService, 'remapPrinterDevice').mockResolvedValue({
       device: { id: 'dev-1', machineId: 'machine-xyz', windowsPrinterName: 'New Queue Name' },
       previousWindowsPrinterName: 'Old Queue Name'
