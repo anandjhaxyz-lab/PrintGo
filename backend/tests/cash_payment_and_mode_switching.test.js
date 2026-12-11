@@ -627,7 +627,7 @@ describe('PrintGo — Cash Payment Mode & Payment Mode Switcher', () => {
       expect(mockPrisma.machine.update).not.toHaveBeenCalled();
     });
 
-    test('rejects switch to CASHFREE_ONLINE when credentials exist but KYC verification is unconfirmed', async () => {
+    test('rejects Sandbox switch to CASHFREE_ONLINE when explicit Staging opt-in is absent', async () => {
       const machinesService = require('../src/modules/machines/machines.service');
 
       // Configure valid sandbox credentials but no KYC approval
@@ -651,7 +651,7 @@ describe('PrintGo — Cash Payment Mode & Payment Mode Switcher', () => {
           { id: 'admin-1', role: 'SUPERADMIN', email: 'admin@printgo.in' },
           mockIo
         )
-      ).rejects.toThrow(/Merchant KYC verification is pending approval with Cashfree/);
+      ).rejects.toThrow(/explicit Staging-only sandbox test flag/);
 
       expect(mockPrisma.machine.update).not.toHaveBeenCalled();
     });
@@ -663,6 +663,9 @@ describe('PrintGo — Cash Payment Mode & Payment Mode Switcher', () => {
       process.env.CASHFREE_APP_ID = 'VALID_SANDBOX_APP_ID_123';
       process.env.CASHFREE_SECRET_KEY = 'cfsk_ma_test_valid_sandbox_secret_key_12345';
       process.env.CASHFREE_KYC_VERIFIED = 'true';
+      process.env.APP_ENV = 'staging';
+      process.env.RENDER_SERVICE_NAME = 'printgo-backend-staging';
+      process.env.CASHFREE_SANDBOX_TESTING_ENABLED = 'true';
 
       mockPrisma.machine.findUnique.mockResolvedValue({
         id: 'mach-1',

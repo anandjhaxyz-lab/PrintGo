@@ -248,13 +248,20 @@ const updateMachinePaymentMode = async (id, paymentMode, user, io) => {
 
   // Mandatory Correction 5: Payment mode availability guards
   if (paymentMode === 'CASHFREE_ONLINE') {
-    const { validateCashfreeConfig, isCashfreeKycApproved } = require('../../config/cashfree.config');
+    const {
+      validateCashfreeConfig,
+      isCashfreeKycApproved,
+      isCashfreeSandboxTestingEnabled
+    } = require('../../config/cashfree.config');
     const validation = validateCashfreeConfig();
     if (!validation.isValid) {
-      throw new AppError(`Cashfree Online is unavailable: ${validation.reason || 'Required gateway credentials are not configured.'}`, 400);
+      throw new AppError('Cashfree Online is unavailable: ' + (validation.reason || 'Required gateway credentials are not configured.'), 400);
     }
-    if (!isCashfreeKycApproved()) {
-      throw new AppError('Cashfree Online is unavailable: Merchant KYC verification is pending approval with Cashfree.', 400);
+    if (validation.isProduction && !isCashfreeKycApproved()) {
+      throw new AppError('Cashfree Production payments are unavailable: Merchant KYC verification is pending approval with Cashfree.', 400);
+    }
+    if (!validation.isProduction && !isCashfreeSandboxTestingEnabled()) {
+      throw new AppError('Cashfree Sandbox testing is unavailable: enable the explicit Staging-only sandbox test flag on the printgo-backend-staging service.', 400);
     }
   }
 
@@ -315,10 +322,16 @@ const updateMachinePaymentMode = async (id, paymentMode, user, io) => {
 };
 
 const getPaymentModeCapabilities = () => {
-  const { validateCashfreeConfig, isCashfreeKycApproved } = require('../../config/cashfree.config');
+  const {
+    validateCashfreeConfig,
+    isCashfreeKycApproved,
+    isCashfreeSandboxTestingEnabled
+  } = require('../../config/cashfree.config');
   const { isDemoPaymentPermitted } = require('../../utils/demoPaymentGuard');
   const cfValidation = validateCashfreeConfig();
-  const kycApproved = isCashfreeKycApproved();
+  const cashfreeAvailable = cfValidation.isValid && (
+    cfValidation.isProduction ? isCashfreeKycApproved() : isCashfreeSandboxTestingEnabled()
+  );
   const demoPermitted = isDemoPaymentPermitted();
 
   return {
@@ -335,13 +348,17 @@ const getPaymentModeCapabilities = () => {
         : 'Disabled in Production / Unauthorized environments.'
     },
     CASHFREE_ONLINE: {
-      available: cfValidation.isValid && kycApproved,
+      available: cashfreeAvailable,
       label: 'Cashfree Online',
-      description: (cfValidation.isValid && kycApproved)
-        ? 'Live UPI, Cards, and NetBanking via Cashfree Payment Gateway.'
+      description: cashfreeAvailable
+        ? (cfValidation.isProduction
+            ? 'Live UPI, Cards, and NetBanking via Cashfree Payment Gateway.'
+            : 'Sandbox test payments only; no real money is collected.')
         : (!cfValidation.isValid
-            ? `Unavailable: ${cfValidation.reason || 'Missing gateway credentials'}`
-            : 'Unavailable: Merchant KYC verification is pending approval with Cashfree.')
+            ? 'Unavailable: ' + (cfValidation.reason || 'Missing gateway credentials')
+            : (cfValidation.isProduction
+                ? 'Unavailable: Merchant KYC verification is pending approval with Cashfree.'
+                : 'Unavailable: explicit Staging-only Sandbox testing flag is not enabled.'))
     }
   };
 };

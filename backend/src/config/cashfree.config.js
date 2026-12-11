@@ -249,6 +249,15 @@ const isCashfreeKycApproved = () => {
   return process.env.CASHFREE_KYC_VERIFIED === 'true' || process.env.CASHFREE_MERCHANT_KYC_APPROVED === 'true';
 };
 
+/** Explicit Sandbox test opt-in, restricted to the named Staging Render service. */
+const isCashfreeSandboxTestingEnabled = () => {
+  const { env } = resolveCashfreeEnv();
+  return env === 'sandbox'
+    && process.env.APP_ENV?.trim().toLowerCase() === 'staging'
+    && process.env.CASHFREE_SANDBOX_TESTING_ENABLED === 'true'
+    && process.env.RENDER_SERVICE_NAME === 'printgo-backend-staging';
+};
+
 /**
  * Returns Cashfree HTTP headers and base URL.
  */
@@ -310,6 +319,7 @@ module.exports = {
   resolveCashfreeEnv,
   validateCashfreeConfig,
   isCashfreeKycApproved,
+  isCashfreeSandboxTestingEnabled,
   getCashfreeConfig,
   getPublicAppUrl,
   getAllowedReturnOrigins,
