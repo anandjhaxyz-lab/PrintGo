@@ -40,6 +40,28 @@ describe('Printer Agent protocol helpers', () => {
     expect(linux.capabilities.maxPrinters).toBe(1);
   });
 
+  test('includes a bounded connection ID in the Agent hello payload for backend correlation', () => {
+    const hello = buildAgentHello({
+      platform: 'win32',
+      arch: 'x64',
+      release: '10.0.22631',
+      connectionId: 'agent-connection_123'
+    });
+
+    expect(hello.connectionId).toBe('agent-connection_123');
+  });
+
+  test('omits an invalid connection ID from the Agent hello payload', () => {
+    const hello = buildAgentHello({
+      platform: 'win32',
+      arch: 'x64',
+      release: '10.0.22631',
+      connectionId: 'invalid connection id'
+    });
+
+    expect(hello).not.toHaveProperty('connectionId');
+  });
+
   test('reads an existing installation ID without modifying the marker', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'printgo-agent-protocol-'));
     const markerPath = path.join(dir, '.installation_marker');

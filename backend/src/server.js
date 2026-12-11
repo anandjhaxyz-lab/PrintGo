@@ -157,6 +157,22 @@ const io = new Server(server, {
   }
 });
 
+// Transport diagnostics: record only bounded error metadata. Never log auth data,
+// cookies, request headers, query strings, or client IP addresses.
+io.engine.on('connection_error', (error) => {
+  const requestPath = (() => {
+    try {
+      return new URL(error?.req?.url || '/', 'http://localhost').pathname.slice(0, 120);
+    } catch {
+      return 'unknown';
+    }
+  })();
+  const transport = String(error?.req?._query?.transport || 'unknown').slice(0, 40);
+  logger.warn(
+    `[SOCKET_DIAG] Engine.IO connection_error (code=${String(error?.code ?? 'unknown').slice(0, 40)}, message=${String(error?.message || 'unknown').replace(/[\\r\\n]/g, ' ').slice(0, 120)}, transport=${transport}, path=${requestPath}).`
+  );
+});
+
 const initializeRedisAdapter = async () => {
   if (process.env.ENABLE_REDIS_ADAPTER !== 'true') {
     logger.info('Socket.IO Redis adapter disabled; using the single-instance in-memory adapter.');
