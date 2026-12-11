@@ -67,6 +67,12 @@ function buildAgentHello(options = {}) {
   };
 }
 
+function getHelloAckConnectionStatus(ack, expectedConnectionId) {
+  if (typeof expectedConnectionId !== 'string' || !expectedConnectionId) return 'invalid_expected_id';
+  if (!ack || typeof ack !== 'object' || typeof ack.connectionId !== 'string' || !ack.connectionId) return 'missing';
+  return ack.connectionId === expectedConnectionId ? 'match' : 'mismatch';
+}
+
 function validatePrinterDeviceRegistry(payload, expectedMachineId) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     throw new AgentProtocolError('INVALID_REGISTRY_PAYLOAD', 'PrinterDevice registry payload must be an object.');
@@ -158,5 +164,6 @@ module.exports = {
   AgentProtocolError,
   readInstallationId,
   buildAgentHello,
+  getHelloAckConnectionStatus,
   validatePrinterDeviceRegistry
 };

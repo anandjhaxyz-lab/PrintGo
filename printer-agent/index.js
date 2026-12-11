@@ -28,6 +28,7 @@ const {
 } = require('./src/windowsPrinterDiscovery');
 const {
   buildAgentHello,
+  getHelloAckConnectionStatus,
   validatePrinterDeviceRegistry
 } = require('./src/agentProtocol');
 const {
@@ -289,6 +290,14 @@ socket.on('printer_registered_success', (data) => {
 });
 
 socket.on('printer_agent_hello_ack', (ack) => {
+  const ackConnectionStatus = getHelloAckConnectionStatus(ack, agentConnectionId);
+  if (ackConnectionStatus === 'mismatch') {
+    console.warn(`[SOCKET_DIAG] Ignoring stale hello acknowledgement (connectionId=${agentConnectionId}, ackConnectionId=${String(ack.connectionId).slice(0, 128)}).`);
+    return;
+  }
+  if (ackConnectionStatus === 'missing') {
+    console.warn(`[SOCKET_DIAG] Hello acknowledgement omitted connectionId (connectionId=${agentConnectionId}); accepting legacy-compatible acknowledgement.`);
+  }
   if (ack && typeof ack.machineId === 'string') {
     registeredMachineId = ack.machineId;
   }
