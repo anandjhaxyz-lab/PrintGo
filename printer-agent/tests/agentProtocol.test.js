@@ -4,6 +4,7 @@ const path = require('path');
 const {
   readInstallationId,
   buildAgentHello,
+  getHelloAckConnectionStatus,
   validatePrinterDeviceRegistry
 } = require('../src/agentProtocol');
 
@@ -60,6 +61,14 @@ describe('Printer Agent protocol helpers', () => {
     });
 
     expect(hello).not.toHaveProperty('connectionId');
+  });
+
+  test('correlates hello acknowledgements to the active Agent connection', () => {
+    const connectionId = 'agent-connection_123';
+    expect(getHelloAckConnectionStatus({ connectionId }, connectionId)).toBe('match');
+    expect(getHelloAckConnectionStatus({ connectionId: 'older-connection' }, connectionId)).toBe('mismatch');
+    expect(getHelloAckConnectionStatus({ accepted: true }, connectionId)).toBe('missing');
+    expect(getHelloAckConnectionStatus(null, connectionId)).toBe('missing');
   });
 
   test('reads an existing installation ID without modifying the marker', () => {
