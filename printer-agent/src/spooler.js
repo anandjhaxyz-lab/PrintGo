@@ -1,6 +1,7 @@
 const os = require('os');
 const fs = require('fs');
 const { evaluatePrinterReadiness } = require('./printerStatusMapping');
+const { execWindowsCommand } = require('./windowsCommandQueue');
 
 function encodePowerShellValue(value) {
   return Buffer.from(String(value), 'utf16le').toString('base64');
@@ -94,13 +95,50 @@ class SpoolerMonitor {
     this.connectionType = 'Unknown';
   }
 
+  reportStatusQueryError(socket, message = 'Windows printer inventory unavailable') {
+    // Do not present an old port binding as current when the latest inventory is untrusted.
+    this.portName = 'Unknown';
+    this.connectionType = 'Unknown';
+    this.emitStatus(socket, true, message, 'Unknown');
+  }
+
+  checkPrinterStatusFromInventory(socket, printerRecord) {
+    if (!this.printerName || this.printerName === 'SimulationMode') return;
+
+    const reportedName = printerRecord && typeof printerRecord.windowsPrinterName === 'string'
+      ? printerRecord.windowsPrinterName.trim()
+      : '';
+    if (!reportedName || reportedName.toLowerCase() !== this.printerName.trim().toLowerCase()) {
+      this.reportStatusQueryError(socket, 'Printer Queue Missing or Renamed');
+      return;
+    }
+
+    const rawPort = typeof printerRecord.portName === 'string' ? printerRecord.portName.trim() : '';
+    if (!rawPort) {
+      this.reportStatusQueryError(socket, 'Printer Port Binding Not Verified');
+      return;
+    }
+
+    const connectionType = classifyConnection(rawPort);
+    this.portName = rawPort;
+    this.connectionType = connectionType;
+
+    const readiness = evaluatePrinterReadiness(printerRecord);
+    const isError = !readiness.canPrint;
+    const errorMessage = readiness.message || (isError
+      ? (readiness.reason || 'Printer Status Not Verified')
+      : '');
+
+    this.emitStatus(socket, isError, errorMessage, connectionType, readiness.isWarning);
+  }
+
   checkPrinterStatus(socket) {
     if (!this.printerName || this.printerName === 'SimulationMode') return;
     if (this.isCheckingStatus) return; // Prevent overlapping executions
     this.isCheckingStatus = true;
     
     if (this.isWin) {
-      this.execFile('powershell.exe', [
+      execWindowsCommand(this.execFile, 'powershell.exe', [
         '-NoProfile',
         '-NonInteractive',
         '-ExecutionPolicy',
@@ -310,7 +348,7 @@ class SpoolerMonitor {
 
       if (this.isWin) {
         isPollingExecution = true;
-        this.execFile('powershell.exe', [
+        execWindowsCommand(this.execFile, 'powershell.exe', [
           '-NoProfile',
           '-NonInteractive',
           '-Command',
@@ -351,7 +389,7 @@ class SpoolerMonitor {
                 clearInterval(pollSpooler);
                 console.error(`❌ Physical Print Error for Job ${jobId}: ${status}`);
                 socket.emit('print_physical_error', { jobId, error: status, ...eventBinding });
-                this.execFile('powershell.exe', [
+                execWindowsCommand(this.execFile, 'powershell.exe', [
                   '-NoProfile',
                   '-NonInteractive',
                   '-Command',

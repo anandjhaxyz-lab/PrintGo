@@ -21,6 +21,8 @@ function activeDevice(id, queueName, extra = {}) {
     id,
     displayName: queueName,
     windowsPrinterName: queueName,
+    portName: 'USB001',
+    connectionType: 'USB',
     status: 'ACTIVE',
     approvedAt: '2026-11-19T00:00:00.000Z',
     sortOrder: 0,
@@ -38,7 +40,7 @@ describe('PrinterFleetManager', () => {
       discoverPrinters: async () => [discovered('Epson L6460'), discovered('HP LaserJet', 'IP_192.168.1.25')],
       getDeviceRegistry: async () => [
         activeDevice('device-1', 'Epson L6460'),
-        activeDevice('device-2', 'HP LaserJet')
+        activeDevice('device-2', 'HP LaserJet', { portName: 'IP_192.168.1.25', connectionType: 'Network' })
       ],
       monitorFactory
     });
@@ -53,6 +55,47 @@ describe('PrinterFleetManager', () => {
       printerDeviceId: 'device-2',
       windowsPrinterName: 'HP LaserJet'
     }));
+  });
+
+  test('revalidates exact port binding against fresh OS discovery immediately before dispatch', async () => {
+    const manager = new PrinterFleetManager({
+      discoverPrinters: async () => [discovered('Epson L6460')],
+      getDeviceRegistry: async () => [activeDevice('device-1', 'Epson L6460')],
+      monitorFactory: () => ({ checkPrinterStatus: jest.fn() })
+    });
+    await manager.refresh();
+    expect(manager.assertCurrentBinding('device-1', [discovered('Epson L6460')])).toEqual(
+      expect.objectContaining({ windowsPrinterName: 'Epson L6460', portName: 'USB001', connectionType: 'USB' })
+    );
+    expect(() => manager.assertCurrentBinding('device-1', [discovered('Epson L6460', 'IP_192.168.1.20')])).toThrow(
+      expect.objectContaining({ code: 'PRINTER_PORT_BINDING_MISMATCH' })
+    );
+  });
+
+  test('fails closed when fresh port metadata or queue discovery is missing', async () => {
+    const manager = new PrinterFleetManager({
+      discoverPrinters: async () => [discovered('Epson L6460')],
+      getDeviceRegistry: async () => [activeDevice('device-1', 'Epson L6460')],
+      monitorFactory: () => ({ checkPrinterStatus: jest.fn() })
+    });
+    await manager.refresh();
+    expect(() => manager.assertCurrentBinding('device-1', [])).toThrow(expect.objectContaining({ code: 'CURRENT_QUEUE_NOT_UNIQUE' }));
+    expect(() => manager.assertCurrentBinding('device-1', [{ ...discovered('Epson L6460'), portName: null }])).toThrow(
+      expect.objectContaining({ code: 'APPROVED_PORT_BINDING_MISSING' })
+    );
+    expect(() => manager.assertCurrentBinding('device-1', null)).toThrow(expect.objectContaining({ code: 'CURRENT_DISCOVERY_INVALID' }));
+  });
+
+  test('blocks dispatch when fresh printer telemetry is not ready', async () => {
+    const manager = new PrinterFleetManager({
+      discoverPrinters: async () => [discovered('Epson L6460')],
+      getDeviceRegistry: async () => [activeDevice('device-1', 'Epson L6460')],
+      monitorFactory: () => ({ checkPrinterStatus: jest.fn() })
+    });
+    await manager.refresh();
+    expect(() => manager.assertCurrentBinding('device-1', [discovered('Epson L6460', 'USB001', { workOffline: true })])).toThrow(
+      expect.objectContaining({ code: 'PRINTER_OFFLINE' })
+    );
   });
 
   test('discovery alone never approves or activates a printer', async () => {
@@ -101,6 +144,34 @@ describe('PrinterFleetManager', () => {
     expect(device.canPrint).toBe(false);
     expect(device.reason).toBe('WINDOWS_QUEUE_NOT_PRESENT');
     expect(() => manager.resolveForPrint('device-1')).toThrow();
+  });
+
+  test('blocks dispatch when the approved USB port changes to a network port under the same queue name', async () => {
+    const manager = new PrinterFleetManager({
+      discoverPrinters: async () => [discovered('EPSON L6460 Series', '192.168.1.7')],
+      getDeviceRegistry: async () => [activeDevice('device-1', 'EPSON L6460 Series', { portName: 'USB019', connectionType: 'USB' })],
+      monitorFactory: () => ({ checkPrinterStatus: jest.fn() })
+    });
+
+    const [device] = await manager.refresh();
+    expect(device.canPrint).toBe(false);
+    expect(device.reason).toBe('PRINTER_PORT_BINDING_MISMATCH');
+    expect(manager.getMonitor('device-1')).toBeNull();
+    expect(() => manager.resolveForPrint('device-1')).toThrow(
+      expect.objectContaining({ code: 'PRINTER_DEVICE_NOT_APPROVED_OR_AVAILABLE' })
+    );
+  });
+
+  test('blocks dispatch when approved port metadata is missing', async () => {
+    const manager = new PrinterFleetManager({
+      discoverPrinters: async () => [discovered('Legacy Queue')],
+      getDeviceRegistry: async () => [activeDevice('device-legacy', 'Legacy Queue', { portName: null, connectionType: null })],
+      monitorFactory: () => ({ checkPrinterStatus: jest.fn() })
+    });
+    const [device] = await manager.refresh();
+    expect(device.canPrint).toBe(false);
+    expect(device.reason).toBe('APPROVED_PORT_BINDING_MISSING');
+    expect(() => manager.resolveForPrint('device-legacy')).toThrow();
   });
 
   test('a missing approval timestamp fails closed even when status says ACTIVE', async () => {
@@ -218,8 +289,8 @@ describe('PrinterFleetManager', () => {
     const manager = new PrinterFleetManager({
       discoverPrinters: async () => [epson, hp, canon],
       getDeviceRegistry: async () => [
-        activeDevice('dev-epson', 'EPSON L6460 Series'),
-        activeDevice('dev-hp', 'HP LaserJet Professional M1136 MFP'),
+        activeDevice('dev-epson', 'EPSON L6460 Series', { portName: '192.168.1.7', connectionType: 'Network' }),
+        activeDevice('dev-hp', 'HP LaserJet Professional M1136 MFP', { portName: 'USB011', connectionType: 'USB' }),
         activeDevice('dev-canon', 'Canon Generic Plus UFR II')
       ],
       monitorFactory: () => ({ checkPrinterStatus: jest.fn() })
@@ -234,6 +305,8 @@ describe('PrinterFleetManager', () => {
   test('refuses dispatch eligibility on uncorroborated DetectedErrorState 0 (missing status)', async () => {
     const uncorroboratedPrinter = {
       windowsPrinterName: 'Uncorroborated',
+      portName: 'USB001',
+      connectionType: 'USB',
       detectedErrorState: 0
     };
 
@@ -307,149 +380,179 @@ describe('PrinterFleetManager', () => {
     expect(() => manager.resolveForPrint('device-1')).toThrow();
   });
 
-  test('checks each monitor independently and returns the number of checks scheduled', async () => {
-    const monitorA = { checkPrinterStatus: jest.fn() };
-    const monitorB = { checkPrinterStatus: jest.fn() };
-    const monitors = [monitorA, monitorB];
+  test('uses one fresh inventory query to update all three approved printer monitors', async () => {
+    const inventory = [
+      discovered('Epson', '192.168.1.7'),
+      discovered('HP', 'USB011'),
+      discovered('Canon', 'USB001')
+    ];
+    const monitors = new Map([
+      ['device-epson', { checkPrinterStatusFromInventory: jest.fn(), reportStatusQueryError: jest.fn() }],
+      ['device-hp', { checkPrinterStatusFromInventory: jest.fn(), reportStatusQueryError: jest.fn() }],
+      ['device-canon', { checkPrinterStatusFromInventory: jest.fn(), reportStatusQueryError: jest.fn() }]
+    ]);
+    const discoverPrinters = jest.fn(async () => inventory);
     const manager = new PrinterFleetManager({
-      discoverPrinters: async () => [discovered('A'), discovered('B', 'IP_10.0.0.2')],
-      getDeviceRegistry: async () => [activeDevice('device-a', 'A'), activeDevice('device-b', 'B')],
-      monitorFactory: () => monitors.shift()
+      discoverPrinters,
+      getDeviceRegistry: async () => [
+        activeDevice('device-epson', 'Epson', { portName: '192.168.1.7', connectionType: 'Network' }),
+        activeDevice('device-hp', 'HP', { portName: 'USB011', connectionType: 'USB' }),
+        activeDevice('device-canon', 'Canon', { portName: 'USB001', connectionType: 'USB' })
+      ],
+      monitorFactory: ({ printerDevice }) => monitors.get(printerDevice.id)
     });
 
     await manager.refresh();
+    expect(discoverPrinters).toHaveBeenCalledTimes(1);
     const socket = { emit: jest.fn() };
+    expect(manager.checkPrinterStatuses(socket)).toBe(3);
+    await manager.statusSweepPromise;
 
-    jest.useFakeTimers();
-    try {
-      expect(manager.checkPrinterStatuses(socket)).toBe(2);
-      expect(monitorA.checkPrinterStatus).toHaveBeenCalledWith(socket);
-      expect(monitorB.checkPrinterStatus).not.toHaveBeenCalled();
-
-      await jest.advanceTimersByTimeAsync(15000);
-      expect(monitorB.checkPrinterStatus).toHaveBeenCalledWith(socket);
-    } finally {
-      jest.useRealTimers();
+    // One extra discovery, not one subprocess per printer.
+    expect(discoverPrinters).toHaveBeenCalledTimes(2);
+    expect(monitors.get('device-epson').checkPrinterStatusFromInventory).toHaveBeenCalledWith(socket, inventory[0]);
+    expect(monitors.get('device-hp').checkPrinterStatusFromInventory).toHaveBeenCalledWith(socket, inventory[1]);
+    expect(monitors.get('device-canon').checkPrinterStatusFromInventory).toHaveBeenCalledWith(socket, inventory[2]);
+    for (const monitor of monitors.values()) {
+      expect(monitor.reportStatusQueryError).not.toHaveBeenCalled();
     }
   });
 
-  test('stagger-schedules three printer checks at 0, 15 and 30 seconds', async () => {
-    const monitorA = { checkPrinterStatus: jest.fn() };
-    const monitorB = { checkPrinterStatus: jest.fn() };
-    const monitorC = { checkPrinterStatus: jest.fn() };
-    const monitors = [monitorA, monitorB, monitorC];
-    const names = ['Epson', 'HP', 'Canon'];
-    const manager = new PrinterFleetManager({
-      discoverPrinters: async () => names.map((name) => discovered(name)),
-      getDeviceRegistry: async () => names.map((name) => activeDevice(`device-${name}`, name)),
-      monitorFactory: () => monitors.shift()
-    });
-
+  test('prevents overlapping status sweeps and enforces the 60-second interval', async () => {
     jest.useFakeTimers();
     try {
-      await manager.refresh();
-      expect(manager.checkPrinterStatuses({ emit: jest.fn() })).toBe(3);
-      expect(monitorA.checkPrinterStatus).toHaveBeenCalledTimes(1);
-      expect(monitorB.checkPrinterStatus).not.toHaveBeenCalled();
-      expect(monitorC.checkPrinterStatus).not.toHaveBeenCalled();
-
-      await jest.advanceTimersByTimeAsync(14999);
-      expect(monitorB.checkPrinterStatus).not.toHaveBeenCalled();
-      await jest.advanceTimersByTimeAsync(1);
-      expect(monitorB.checkPrinterStatus).toHaveBeenCalledTimes(1);
-      expect(monitorC.checkPrinterStatus).not.toHaveBeenCalled();
-      await jest.advanceTimersByTimeAsync(15000);
-      expect(monitorC.checkPrinterStatus).toHaveBeenCalledTimes(1);
-      expect(manager.statusCheckTimers.size).toBe(0);
-    } finally {
-      jest.useRealTimers();
-    }
-  });
-
-  test('throttles fleet status sweeps to one per 60 seconds', async () => {
-    const monitor = { checkPrinterStatus: jest.fn() };
-    const manager = new PrinterFleetManager({
-      discoverPrinters: async () => [discovered('A')],
-      getDeviceRegistry: async () => [activeDevice('device-a', 'A')],
-      monitorFactory: () => monitor
-    });
-    jest.useFakeTimers();
-    try {
-      await manager.refresh();
-      expect(manager.checkPrinterStatuses({ emit: jest.fn() })).toBe(1);
-      expect(manager.checkPrinterStatuses({ emit: jest.fn() })).toBe(0);
-      expect(monitor.checkPrinterStatus).toHaveBeenCalledTimes(1);
-      await jest.advanceTimersByTimeAsync(59999);
-      expect(manager.checkPrinterStatuses({ emit: jest.fn() })).toBe(0);
-      await jest.advanceTimersByTimeAsync(1);
-      expect(manager.checkPrinterStatuses({ emit: jest.fn() })).toBe(1);
-      expect(monitor.checkPrinterStatus).toHaveBeenCalledTimes(2);
-    } finally {
-      jest.useRealTimers();
-    }
-  });
-
-  test('cancels staggered status checks when fleet refresh invalidates old monitors', async () => {
-    jest.useFakeTimers();
-    try {
-      let monitorSet = [
-        { checkPrinterStatus: jest.fn() },
-        { checkPrinterStatus: jest.fn() }
-      ];
-      const oldMonitorA = monitorSet[0];
-      const oldMonitorB = monitorSet[1];
-      let queueNames = ['A', 'B'];
+      let resolveSweep;
+      const inventory = [discovered('A')];
+      const discoverPrinters = jest.fn()
+        .mockResolvedValueOnce(inventory)
+        .mockImplementationOnce(() => new Promise((resolve) => { resolveSweep = resolve; }))
+        .mockResolvedValueOnce(inventory);
+      const monitor = {
+        checkPrinterStatusFromInventory: jest.fn(),
+        reportStatusQueryError: jest.fn()
+      };
       const manager = new PrinterFleetManager({
-        discoverPrinters: async () => queueNames.map((name) => discovered(name)),
-        getDeviceRegistry: async () => queueNames.map((name) => activeDevice(`device-${name}`, name)),
-        monitorFactory: () => monitorSet.shift()
+        discoverPrinters,
+        getDeviceRegistry: async () => [activeDevice('device-a', 'A')],
+        monitorFactory: () => monitor
       });
 
       await manager.refresh();
       const socket = { emit: jest.fn() };
-      manager.checkPrinterStatuses(socket);
-      expect(oldMonitorA.checkPrinterStatus).toHaveBeenCalledTimes(1);
-      expect(oldMonitorB.checkPrinterStatus).not.toHaveBeenCalled();
+      expect(manager.checkPrinterStatuses(socket)).toBe(1);
+      const firstSweep = manager.statusSweepPromise;
+      expect(manager.checkPrinterStatuses(socket)).toBe(0);
+      expect(discoverPrinters).toHaveBeenCalledTimes(2);
 
-      queueNames = ['C'];
-      monitorSet = [{ checkPrinterStatus: jest.fn() }];
-      await manager.refresh();
-      await jest.advanceTimersByTimeAsync(30000);
+      resolveSweep(inventory);
+      await firstSweep;
+      expect(monitor.checkPrinterStatusFromInventory).toHaveBeenCalledTimes(1);
 
-      expect(oldMonitorB.checkPrinterStatus).not.toHaveBeenCalled();
-      expect(manager.statusCheckTimers.size).toBe(0);
+      await jest.advanceTimersByTimeAsync(59999);
+      expect(manager.checkPrinterStatuses(socket)).toBe(0);
+      await jest.advanceTimersByTimeAsync(1);
+      expect(manager.checkPrinterStatuses(socket)).toBe(1);
+      await manager.statusSweepPromise;
+      expect(discoverPrinters).toHaveBeenCalledTimes(3);
+      expect(monitor.checkPrinterStatusFromInventory).toHaveBeenCalledTimes(2);
     } finally {
       jest.useRealTimers();
     }
   });
 
-  test('cancels pending status checks even when the replacement fleet refresh fails', async () => {
-    jest.useFakeTimers();
-    try {
-      const oldMonitorA = { checkPrinterStatus: jest.fn() };
-      const oldMonitorB = { checkPrinterStatus: jest.fn() };
-      let failDiscovery = false;
-      const manager = new PrinterFleetManager({
-        discoverPrinters: async () => {
-          if (failDiscovery) throw new Error('mock refresh failure');
-          return [discovered('A'), discovered('B')];
-        },
-        getDeviceRegistry: async () => [activeDevice('device-a', 'A'), activeDevice('device-b', 'B')],
-        monitorFactory: ({ printerName }) => printerName === 'A' ? oldMonitorA : oldMonitorB
-      });
+  test('does not trust telemetry when an approved printer port binding changes', async () => {
+    let discoveryCount = 0;
+    const monitor = {
+      checkPrinterStatusFromInventory: jest.fn(),
+      reportStatusQueryError: jest.fn()
+    };
+    const manager = new PrinterFleetManager({
+      discoverPrinters: async () => {
+        discoveryCount += 1;
+        return [discoveryCount === 1
+          ? discovered('A', 'USB001')
+          : discovered('A', 'USB099')];
+      },
+      getDeviceRegistry: async () => [activeDevice('device-a', 'A', { portName: 'USB001', connectionType: 'USB' })],
+      monitorFactory: () => monitor
+    });
 
-      await manager.refresh();
-      manager.checkPrinterStatuses({ emit: jest.fn() });
-      expect(manager.statusCheckTimers.size).toBe(1);
-      failDiscovery = true;
-      await expect(manager.refresh()).rejects.toThrow('mock refresh failure');
-      expect(manager.statusCheckTimers.size).toBe(0);
-      await jest.advanceTimersByTimeAsync(18000);
-      expect(oldMonitorB.checkPrinterStatus).not.toHaveBeenCalled();
-      expect(manager.monitors.size).toBe(0);
-    } finally {
-      jest.useRealTimers();
+    await manager.refresh();
+    manager.checkPrinterStatuses({ emit: jest.fn() });
+    await manager.statusSweepPromise;
+
+    expect(monitor.checkPrinterStatusFromInventory).not.toHaveBeenCalled();
+    expect(monitor.reportStatusQueryError).toHaveBeenCalledWith(
+      expect.any(Object),
+      'Approved Printer Port Binding Changed; Status Not Trusted'
+    );
+  });
+
+  test('fans out discovery failures as errors instead of stale or per-printer status', async () => {
+    let discoveryCount = 0;
+    const monitors = [
+      { checkPrinterStatusFromInventory: jest.fn(), reportStatusQueryError: jest.fn(), checkPrinterStatus: jest.fn() },
+      { checkPrinterStatusFromInventory: jest.fn(), reportStatusQueryError: jest.fn(), checkPrinterStatus: jest.fn() }
+    ];
+    const manager = new PrinterFleetManager({
+      discoverPrinters: async () => {
+        discoveryCount += 1;
+        if (discoveryCount > 1) throw new Error('simulated discovery timeout');
+        return [discovered('A'), discovered('B')];
+      },
+      getDeviceRegistry: async () => [activeDevice('device-a', 'A'), activeDevice('device-b', 'B')],
+      monitorFactory: ({ printerName }) => printerName === 'A' ? monitors[0] : monitors[1]
+    });
+
+    await manager.refresh();
+    manager.checkPrinterStatuses({ emit: jest.fn() });
+    await manager.statusSweepPromise;
+
+    for (const monitor of monitors) {
+      expect(monitor.reportStatusQueryError).toHaveBeenCalledWith(
+        expect.any(Object),
+        'Windows Printer Inventory Unavailable'
+      );
+      expect(monitor.checkPrinterStatus).not.toHaveBeenCalled();
+      expect(monitor.checkPrinterStatusFromInventory).not.toHaveBeenCalled();
     }
+  });
+
+  test('drops a status result if a fleet refresh invalidates the in-flight snapshot', async () => {
+    let resolveOldSweep;
+    let discoveryCount = 0;
+    const oldMonitor = {
+      checkPrinterStatusFromInventory: jest.fn(),
+      reportStatusQueryError: jest.fn()
+    };
+    const newMonitor = {
+      checkPrinterStatusFromInventory: jest.fn(),
+      reportStatusQueryError: jest.fn()
+    };
+    const manager = new PrinterFleetManager({
+      discoverPrinters: () => {
+        discoveryCount += 1;
+        if (discoveryCount === 1) return Promise.resolve([discovered('A')]);
+        if (discoveryCount === 2) return new Promise((resolve) => { resolveOldSweep = resolve; });
+        return Promise.resolve([discovered('C')]);
+      },
+      getDeviceRegistry: async () => discoveryCount < 3
+        ? [activeDevice('device-a', 'A')]
+        : [activeDevice('device-c', 'C')],
+      monitorFactory: ({ printerName }) => printerName === 'A' ? oldMonitor : newMonitor
+    });
+
+    await manager.refresh();
+    manager.checkPrinterStatuses({ emit: jest.fn() });
+    const oldSweep = manager.statusSweepPromise;
+
+    await manager.refresh();
+    resolveOldSweep([discovered('A')]);
+    await oldSweep;
+
+    expect(oldMonitor.checkPrinterStatusFromInventory).not.toHaveBeenCalled();
+    expect(oldMonitor.reportStatusQueryError).not.toHaveBeenCalled();
+    expect(manager.getMonitor('device-c')).toBe(newMonitor);
   });
 
   test('end-to-end integration: chained raw Windows discovery JSON -> normalization -> fleet readiness', async () => {
@@ -552,13 +655,13 @@ describe('PrinterFleetManager', () => {
     }));
 
     const registeredDevices = [
-      activeDevice('dev-epson', 'EPSON L6460 Series'),
-      activeDevice('dev-hp', 'HP LaserJet Professional M1136 MFP'),
-      activeDevice('dev-canon', 'Canon Generic Plus UFR II'),
-      activeDevice('dev-uncorroborated', 'Uncorroborated Code 0 Printer'),
-      activeDevice('dev-missing-extended', 'Legacy Truncated Printer'),
-      activeDevice('dev-offline', 'Offline Epson Queue'),
-      activeDevice('dev-jammed', 'Jammed HP Queue'),
+      activeDevice('dev-epson', 'EPSON L6460 Series', { portName: 'USB001', connectionType: 'USB' }),
+      activeDevice('dev-hp', 'HP LaserJet Professional M1136 MFP', { portName: 'DOT4_001', connectionType: 'Unknown' }),
+      activeDevice('dev-canon', 'Canon Generic Plus UFR II', { portName: 'WSD-1234', connectionType: 'Network' }),
+      activeDevice('dev-uncorroborated', 'Uncorroborated Code 0 Printer', { portName: 'USB002', connectionType: 'USB' }),
+      activeDevice('dev-missing-extended', 'Legacy Truncated Printer', { portName: 'USB003', connectionType: 'USB' }),
+      activeDevice('dev-offline', 'Offline Epson Queue', { portName: 'USB004', connectionType: 'USB' }),
+      activeDevice('dev-jammed', 'Jammed HP Queue', { portName: 'DOT4_002', connectionType: 'Unknown' }),
       activeDevice('dev-unmatched', 'Completely Mismatched Queue Name')
     ];
 

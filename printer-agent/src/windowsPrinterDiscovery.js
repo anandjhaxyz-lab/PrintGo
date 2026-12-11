@@ -1,5 +1,6 @@
 const os = require('os');
 const { classifyConnection } = require('./spooler');
+const { execWindowsCommand } = require('./windowsCommandQueue');
 
 const WINDOWS_PRINTER_DISCOVERY_SCRIPT = [
   "$ErrorActionPreference = 'Stop'",
@@ -161,7 +162,7 @@ function discoverWindowsPrinters(options = {}) {
   const discoveryPromise = new Promise((resolve, reject) => {
     let childProcess = null;
     try {
-      childProcess = execFile(
+      childProcess = execWindowsCommand(execFile,
         'powershell.exe',
         [
           '-NoProfile',

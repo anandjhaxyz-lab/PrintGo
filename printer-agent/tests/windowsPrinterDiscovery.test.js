@@ -384,14 +384,14 @@ describe('Windows printer discovery', () => {
     const manager = new PrinterFleetManager({
       maxDevices: 10,
       discoverPrinters: async () => [
-        { windowsPrinterName: 'Epson L6460 Series', portName: '192.168.1.7' },
-        { windowsPrinterName: 'HP LaserJet Professional M1136 MFP (Copy 1)', portName: 'USB011' },
-        { windowsPrinterName: 'Canon Generic Plus UFR II (Copy 2)', portName: 'USB001' }
+        { windowsPrinterName: 'Epson L6460 Series', portName: '192.168.1.7', connectionType: 'Network' },
+        { windowsPrinterName: 'HP LaserJet Professional M1136 MFP (Copy 1)', portName: 'USB011', connectionType: 'USB' },
+        { windowsPrinterName: 'Canon Generic Plus UFR II (Copy 2)', portName: 'USB001', connectionType: 'USB' }
       ],
       getDeviceRegistry: async () => [
-        { id: 'epson-id', windowsPrinterName: 'Epson L6460 Series', status: 'ACTIVE', approvedAt: '2026-11-20T00:00:00.000Z' },
-        { id: 'hp-id', windowsPrinterName: 'HP LaserJet Professional M1136 MFP (Copy 1)', status: 'ACTIVE', approvedAt: '2026-11-20T00:00:00.000Z' },
-        { id: 'canon-id', windowsPrinterName: 'Canon Generic Plus UFR II (Copy 2)', status: 'ACTIVE', approvedAt: '2026-11-20T00:00:00.000Z' }
+        { id: 'epson-id', windowsPrinterName: 'Epson L6460 Series', portName: '192.168.1.7', connectionType: 'Network', status: 'ACTIVE', approvedAt: '2026-11-20T00:00:00.000Z' },
+        { id: 'hp-id', windowsPrinterName: 'HP LaserJet Professional M1136 MFP (Copy 1)', portName: 'USB011', connectionType: 'USB', status: 'ACTIVE', approvedAt: '2026-11-20T00:00:00.000Z' },
+        { id: 'canon-id', windowsPrinterName: 'Canon Generic Plus UFR II (Copy 2)', portName: 'USB001', connectionType: 'USB', status: 'ACTIVE', approvedAt: '2026-11-20T00:00:00.000Z' }
       ],
       monitorFactory
     });
