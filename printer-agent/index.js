@@ -153,7 +153,9 @@ let latestRegistryIssuedAt = 0;
 let pendingRegistryRefresh = null;
 
 const disposeCurrentFleetManager = () => {
-  if (fleetManager && typeof fleetManager.cancelPendingStatusChecks === 'function') {
+  if (fleetManager && typeof fleetManager.invalidateStatusChecks === 'function') {
+    fleetManager.invalidateStatusChecks();
+  } else if (fleetManager && typeof fleetManager.cancelPendingStatusChecks === 'function') {
     fleetManager.cancelPendingStatusChecks();
   }
 };
@@ -237,7 +239,7 @@ socket.on('connect', () => {
     } else {
       spoolerMonitor.checkPrinterStatus(socket);
     }
-  }, 30000); // every 30s
+  }, 60000); // One fleet-wide Windows inventory snapshot per minute.
 });
 
 socket.on('printer_registration_failed', (data) => {
@@ -294,11 +296,19 @@ socket.on('printer_device_registry', async (payload) => {
       timeoutMs: normalizeDiscoveryTimeoutMs(process.env.DISCOVERY_TIMEOUT_MS)
     };
     const discoveredPrinters = await discoverWindowsPrinters(discoveryOptions);
+    let initialInventory = discoveredPrinters;
 
     const nextFleetManager = new PrinterFleetManager({
       maxDevices: 10,
       journal,
-      discoverPrinters: async () => discoveredPrinters,
+      discoverPrinters: async () => {
+        if (initialInventory) {
+          const snapshot = initialInventory;
+          initialInventory = null;
+          return snapshot;
+        }
+        return discoverWindowsPrinters(discoveryOptions);
+      },
       getDeviceRegistry: async () => devices,
       monitorFactory: ({ printerDevice, printerName }) => new SpoolerMonitor({
         execFile,
@@ -865,6 +875,15 @@ const processPhysicalPrintJob = async (jobData) => {
             dispatchLeaseAuthorization,
             leaseIdentity
           );
+
+          // Re-check the exact Windows queue and approved physical port after cloud authorization
+          // and immediately before writing dispatch intent. No stale in-memory binding is trusted.
+          const currentPrinters = await discoverWindowsPrinters({
+            execFile,
+            timeoutMs: normalizeDiscoveryTimeoutMs(process.env.DISCOVERY_TIMEOUT_MS),
+            coalesce: false
+          });
+          fleetManager.assertCurrentBinding(jobData.printerDeviceId, currentPrinters);
         }
         journal.recordDispatchIntent(jobData.jobId, {
           ...deviceBinding,

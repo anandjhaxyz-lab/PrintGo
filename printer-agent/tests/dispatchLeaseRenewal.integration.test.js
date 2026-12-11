@@ -256,6 +256,8 @@ describe('Dispatch lease renewal integration safety', () => {
         id: 'device_integration_001',
         displayName: 'Epson L6460',
         windowsPrinterName: 'EPSON L6460 Series',
+        portName: 'USB001',
+        connectionType: 'USB',
         status: 'ACTIVE',
         approvedAt: '2026-01-01T00:00:00.000Z',
         sortOrder: 1
@@ -264,7 +266,8 @@ describe('Dispatch lease renewal integration safety', () => {
 
     await processing;
 
-    expect(mockDiscover).toHaveBeenCalledTimes(1);
+    // Initial registry discovery plus fresh OS binding verification immediately before dispatch.
+    expect(mockDiscover).toHaveBeenCalledTimes(2);
     expect(mockAuthorize).toHaveBeenCalledWith({
       jobId: job.jobId,
       printerDeviceId: job.printerDeviceId,
