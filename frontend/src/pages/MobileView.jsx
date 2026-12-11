@@ -28,6 +28,7 @@ import {
   launchCashfreeCheckout,
   normalizeCashfreeMode,
 } from '../utils/cashfreeCheckout';
+import { mergePrinterInfoWithMachineStatus } from '../utils/printerInfo';
 
 const API_URL = getApiUrl();
 
@@ -519,18 +520,7 @@ const MobileView = () => {
 
         newSocket.on('printer_status_update', (statusData) => {
           if (!cancelled && statusData && typeof statusData === 'object') {
-            setPrinterInfo((prev) => ({
-              ...(prev || {}),
-              name: statusData.name || prev?.name || 'Counter Printer',
-              location: statusData.location || prev?.location || 'Front Desk',
-              model: statusData.printerModel || prev?.model || 'Unknown',
-              isOnline: statusData.isReady ?? statusData.isOnline ?? false,
-              hardwareStatus: statusData.hardwareStatus || statusData.status || (statusData.isOnline ? 'ONLINE' : 'AGENT_OFFLINE'),
-              statusMessage: statusData.statusMessage,
-              paperStatus: statusData.paperStatus,
-              tonerStatus: statusData.tonerStatus,
-              jamStatus: statusData.jamStatus,
-            }));
+            setPrinterInfo((prev) => mergePrinterInfoWithMachineStatus(prev, statusData));
           }
         });
 
