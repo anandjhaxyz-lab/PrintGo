@@ -139,13 +139,13 @@ const attachSocketEngineDiagnostics = () => {
   });
 };
 
-socket.io.on('reconnect_attempt', (attempt) => {
+socket.io?.on?.('reconnect_attempt', (attempt) => {
   console.info(`[SOCKET_DIAG] Reconnect attempt (connectionId=${agentConnectionId}, attempt=${Number(attempt) || 0}).`);
 });
-socket.io.on('reconnect_error', (error) => {
+socket.io?.on?.('reconnect_error', (error) => {
   console.warn(`[SOCKET_DIAG] Reconnect error (connectionId=${agentConnectionId}, type=${String(error?.type || error?.name || 'unknown').slice(0, 60)}, code=${String(error?.code || 'none').slice(0, 60)}).`);
 });
-socket.io.on('reconnect', (attempt) => {
+socket.io?.on?.('reconnect', (attempt) => {
   console.info(`[SOCKET_DIAG] Reconnected (connectionId=${agentConnectionId}, attempt=${Number(attempt) || 0}).`);
 });
 
