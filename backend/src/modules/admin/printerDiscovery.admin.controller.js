@@ -4,6 +4,7 @@ const printerQrService = require('../../services/printerQr.service');
 const printerDeviceAdminService = require('../../services/printerDeviceAdmin.service');
 const { pushPrinterDeviceRegistrySync } = require('../../services/printerAgentProtocol.service');
 const { isMultiPrinterDispatchEnabled } = require('../../utils/multiPrinterDispatchPolicy');
+const { isAllowedStagingEpsonRemap } = require('../../middlewares/readOnlyGuard');
 
 const listPrinterDiscoveries = async (req, res, next) => {
   try {
@@ -113,6 +114,9 @@ const enablePrinterDevice = async (req, res, next) => {
 };
 
 const remapPrinterDevice = async (req, res, next) => {
+  if (!isAllowedStagingEpsonRemap(req)) {
+    return res.status(403).json({ success: false, error: 'Staging Epson remap is disabled or this request is outside the exact authorized Staging scope.' });
+  }
   try {
     const result = await printerDeviceAdminService.remapPrinterDevice(
       req.params.id, req.body || {}, req.user, prisma
