@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { api } from '../context/AuthContext';
 import { Key } from 'lucide-react';
+import { getMachineHardwareHealth } from '../utils/machineHealth.js';
 
 export default function Machines() {
   const [machines, setMachines] = useState([]);
@@ -76,7 +77,7 @@ export default function Machines() {
                     </div>
                   </td>
                   <td>{getStatusBadge(machine.status)}</td>
-                  <td>{getHealthBadge(machine.healthStatus)}</td>
+                  <td>{getHealthBadge(getMachineHardwareHealth(machine))}</td>
                 </tr>
               ))}
               {machines.length === 0 && (
