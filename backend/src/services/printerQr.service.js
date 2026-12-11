@@ -17,6 +17,11 @@ const isLegacyPlaceholderDevice = (device) => Boolean(
   !device.windowsPrinterName
 );
 
+// Prefer the selected physical printer's own model/name over the parent
+// Machine model, which may describe a different default printer in a fleet.
+const resolvePrinterModel = (deviceModel, deviceDisplayName, machineModel, fallback = 'Unknown') =>
+  deviceModel || deviceDisplayName || machineModel || fallback;
+
 /**
  * Validates that an IP or hostname is not private/loopback in production.
  */
@@ -736,7 +741,7 @@ const resolvePrinterQr = async (publicCode) => {
         approvedAt: qr.printer_device_approved_at,
         windowsPrinterName: qr.printer_device_windows_printer_name
       }) ? qr.printer_device_display_name : (qr.machine_name || availability?.name),
-      model: qr.printer_device_model || qr.machine_printer_model || availability?.printerModel || 'Unknown',
+      model: resolvePrinterModel(qr.printer_device_model, qr.printer_device_display_name, qr.machine_printer_model || availability?.printerModel),
       location: qr.machine_location || availability?.location || 'Front Desk',
       isOnline: isReady,
       hardwareStatus,
@@ -821,7 +826,7 @@ const getPublicPrinterQrInfo = async (publicCode) => {
   let lastTelemetryAt = null;
   let resolvedDeviceId = qr.printerDevice && !legacyPlaceholderDevice ? qr.printerDevice.id : null;
   let resolvedDeviceHealth = qr.printerDevice && !legacyPlaceholderDevice ? qr.printerDevice.healthStatus : null;
-  let resolvedPrinterModel = qr.printerDevice?.printerModel || qr.machine.printerModel || 'Unknown';
+  let resolvedPrinterModel = resolvePrinterModel(qr.printerDevice?.printerModel, qr.printerDevice?.displayName, qr.machine.printerModel);
 
   if (qr.printerDevice && !legacyPlaceholderDevice) {
     lastTelemetryAt = qr.printerDevice.lastTelemetryAt ? qr.printerDevice.lastTelemetryAt.toISOString() : null;
@@ -918,6 +923,7 @@ module.exports = {
   replacePrinterQr,
   resolvePrinterQr,
   getPublicPrinterQrInfo,
+  resolvePrinterModel,
   verifyMachineAccess,
   verifyPrinterDeviceAccess
 };
