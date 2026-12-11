@@ -44,6 +44,8 @@ function device(id, queueName, extra = {}) {
     id,
     displayName: queueName,
     windowsPrinterName: queueName,
+    portName: 'USB001',
+    connectionType: 'USB',
     status: 'ACTIVE',
     approvedAt: new Date('2026-11-19T00:00:00.000Z'),
     sortOrder: 0,
@@ -143,12 +145,15 @@ describe('Printer Agent protocol — negotiation and machine isolation', () => {
       }
     });
 
-    expect(result).toEqual(expect.objectContaining({ accepted: true, supportsMultiPrinter: true, deviceCount: 2 }));
+    expect(result).toEqual(expect.objectContaining({ accepted: true, supportsMultiPrinter: true, deviceCount: 1 }));
     expect(prisma.printerDevice.findMany).toHaveBeenCalledWith(expect.objectContaining({
       where: {
         machineId: 'machine-authenticated-a',
-        windowsPrinterName: { not: null }
-      }
+        windowsPrinterName: { not: null },
+        status: 'ACTIVE',
+        approvedAt: { not: null }
+      },
+      select: expect.objectContaining({ portName: true, connectionType: true })
     }));
 
     const registryEvent = socket.emit.mock.calls.find(([event]) => event === 'printer_device_registry');
@@ -156,14 +161,16 @@ describe('Printer Agent protocol — negotiation and machine isolation', () => {
       machineId: 'machine-authenticated-a',
       protocolVersion: 1
     }));
-    expect(registryEvent[1].devices.map(item => item.id)).toEqual(['device-1', 'device-2']);
-    expect(registryEvent[1].devices[1].status).toBe('PENDING_APPROVAL');
+    expect(registryEvent[1].devices.map(item => item.id)).toEqual(['device-1']);
+    expect(registryEvent[1].devices).toHaveLength(1);
 
     // The authenticated registry response includes only an allowlisted DTO, not
     // Machine Key, E2EE keys, company metadata or arbitrary Prisma columns.
     expect(registryEvent[1].devices[0]).toEqual(expect.objectContaining({
       id: 'device-1',
-      windowsPrinterName: 'Epson L6460'
+      windowsPrinterName: 'Epson L6460',
+      portName: 'USB001',
+      connectionType: 'USB'
     }));
     expect(registryEvent[1].devices[0].machineKey).toBeUndefined();
     expect(registryEvent[1].devices[0].publicKey).toBeUndefined();
@@ -1026,8 +1033,11 @@ describe('Printer Agent protocol — authenticated registry refresh', () => {
     expect(prisma.printerDevice.findMany).toHaveBeenCalledWith(expect.objectContaining({
       where: {
         machineId: 'machine-authenticated',
-        windowsPrinterName: { not: null }
-      }
+        windowsPrinterName: { not: null },
+        status: 'ACTIVE',
+        approvedAt: { not: null }
+      },
+      select: expect.objectContaining({ portName: true, connectionType: true })
     }));
     expect(socket.emit).toHaveBeenCalledWith('printer_device_registry', expect.objectContaining({
       protocolVersion: 1,
@@ -1037,6 +1047,8 @@ describe('Printer Agent protocol — authenticated registry refresh', () => {
         id: 'device-a',
         displayName: 'Epson L6460',
         windowsPrinterName: 'Epson L6460',
+        portName: 'USB001',
+        connectionType: 'USB',
         status: 'ACTIVE',
         approvedAt: '2026-11-19T00:00:00.000Z',
         sortOrder: 0
@@ -1144,6 +1156,8 @@ describe('Printer Agent protocol — pushPrinterDeviceRegistrySync', () => {
             id: 'dev-1',
             displayName: 'Epson Counter',
             windowsPrinterName: 'EPSON L6460 Series',
+            portName: '192.168.1.7',
+            connectionType: 'Network',
             status: 'ACTIVE',
             approvedAt: new Date('2026-11-24T00:00:00.000Z'),
             sortOrder: 0
@@ -1166,6 +1180,8 @@ describe('Printer Agent protocol — pushPrinterDeviceRegistrySync', () => {
           expect.objectContaining({
             id: 'dev-1',
             windowsPrinterName: 'EPSON L6460 Series',
+            portName: '192.168.1.7',
+            connectionType: 'Network',
             status: 'ACTIVE'
           })
         ]

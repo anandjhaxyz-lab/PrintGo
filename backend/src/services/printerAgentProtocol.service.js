@@ -131,13 +131,17 @@ async function getPrinterDeviceRegistry(prisma, machineId) {
   const rows = await prisma.printerDevice.findMany({
     where: {
       machineId,
-      windowsPrinterName: { not: null }
+      windowsPrinterName: { not: null },
+      status: 'ACTIVE',
+      approvedAt: { not: null }
     },
     orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
     select: {
       id: true,
       displayName: true,
       windowsPrinterName: true,
+      portName: true,
+      connectionType: true,
       status: true,
       approvedAt: true,
       sortOrder: true
@@ -147,7 +151,10 @@ async function getPrinterDeviceRegistry(prisma, machineId) {
   const devices = (Array.isArray(rows) ? rows : []).filter((row) => (
     row &&
     typeof row.windowsPrinterName === 'string' &&
-    row.windowsPrinterName.trim().length > 0
+    row.windowsPrinterName.trim().length > 0 &&
+    row.status === 'ACTIVE' &&
+    row.approvedAt !== null &&
+    row.approvedAt !== undefined
   ));
 
   if (devices.length > MAX_REGISTERED_PRINTERS) {
@@ -161,6 +168,8 @@ async function getPrinterDeviceRegistry(prisma, machineId) {
     id: device.id,
     displayName: device.displayName,
     windowsPrinterName: device.windowsPrinterName,
+    portName: device.portName ?? null,
+    connectionType: device.connectionType ?? null,
     status: device.status,
     approvedAt: device.approvedAt ? new Date(device.approvedAt).toISOString() : null,
     sortOrder: device.sortOrder
