@@ -247,7 +247,7 @@ socket.on('connect', () => {
   disposeCurrentFleetManager();
   console.log(`✅ Connected to cloud backend! (Socket ID: ${socket.id})`);
   attachSocketEngineDiagnostics();
-  console.info(`[SOCKET_DIAG] Socket connected (connectionId=${agentConnectionId}, socketId=${socket.id}, transport=${socket.io.engine?.transport?.name || 'unknown'}).`);
+  console.info(`[SOCKET_DIAG] Socket connected (connectionId=${agentConnectionId}, socketId=${socket.id}, transport=${socket.io?.engine?.transport?.name || 'unknown'}).`);
   fleetProtocolAccepted = false;
   fleetManager = null;
   latestRegistryIssuedAt = 0;
