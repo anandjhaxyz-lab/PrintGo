@@ -116,6 +116,39 @@ const socket = io(BACKEND_URL, {
 });
 const dispatchAuthorizer = new PrinterDispatchAuthorizer(socket);
 
+const agentConnectionId = crypto.randomUUID();
+const observedSocketEngines = new WeakSet();
+
+const attachSocketEngineDiagnostics = () => {
+  const engine = socket.io.engine;
+  if (!engine || observedSocketEngines.has(engine)) return;
+  observedSocketEngines.add(engine);
+
+  engine.on('close', (reason, description) => {
+    const transport = engine.transport?.name || 'unknown';
+    const descriptionType = description?.name || typeof description;
+    console.warn(`[SOCKET_DIAG] Engine closed (connectionId=${agentConnectionId}, reason=${String(reason || 'unknown').slice(0, 80)}, transport=${transport}, descriptionType=${String(descriptionType).slice(0, 40)}).`);
+  });
+
+  engine.on('error', (error) => {
+    console.warn(`[SOCKET_DIAG] Engine error (connectionId=${agentConnectionId}, type=${String(error?.type || error?.name || 'unknown').slice(0, 60)}, code=${String(error?.code || 'none').slice(0, 60)}).`);
+  });
+
+  engine.on('upgrade', (transport) => {
+    console.info(`[SOCKET_DIAG] Engine transport upgraded (connectionId=${agentConnectionId}, transport=${String(transport?.name || 'unknown').slice(0, 40)}).`);
+  });
+};
+
+socket.io.on('reconnect_attempt', (attempt) => {
+  console.info(`[SOCKET_DIAG] Reconnect attempt (connectionId=${agentConnectionId}, attempt=${Number(attempt) || 0}).`);
+});
+socket.io.on('reconnect_error', (error) => {
+  console.warn(`[SOCKET_DIAG] Reconnect error (connectionId=${agentConnectionId}, type=${String(error?.type || error?.name || 'unknown').slice(0, 60)}, code=${String(error?.code || 'none').slice(0, 60)}).`);
+});
+socket.io.on('reconnect', (attempt) => {
+  console.info(`[SOCKET_DIAG] Reconnected (connectionId=${agentConnectionId}, attempt=${Number(attempt) || 0}).`);
+});
+
 // Persistent RSA Keypair for E2EE across restarts
 const keysDir = path.join(__dirname, 'keys');
 if (!fs.existsSync(keysDir)) fs.mkdirSync(keysDir, { recursive: true });
@@ -213,6 +246,8 @@ const requestLatestPrinterRegistry = () => {
 socket.on('connect', () => {
   disposeCurrentFleetManager();
   console.log(`✅ Connected to cloud backend! (Socket ID: ${socket.id})`);
+  attachSocketEngineDiagnostics();
+  console.info(`[SOCKET_DIAG] Socket connected (connectionId=${agentConnectionId}, socketId=${socket.id}, transport=${socket.io.engine?.transport?.name || 'unknown'}).`);
   fleetProtocolAccepted = false;
   fleetManager = null;
   latestRegistryIssuedAt = 0;
@@ -225,7 +260,8 @@ socket.on('connect', () => {
   socket.emit('printer_agent_hello', buildAgentHello({
     agentVersion: agentPackage.version,
     markerPath: journal.markerPath,
-    journalSchemaVersion: 2
+    journalSchemaVersion: 2,
+    connectionId: agentConnectionId
   }));
   
   // Clear any previous interval to prevent leaks on reconnect
@@ -405,6 +441,7 @@ socket.on('machine_suspended', (data) => {
 
 socket.on('disconnect', (reason) => {
   console.warn(`[SOCKET] Disconnected (reason=${reason || 'unknown'}, reconnectEnabled=${socket.active ? 'yes' : 'no'}).`);
+  console.info(`[SOCKET_DIAG] Socket disconnected (connectionId=${agentConnectionId}, socketId=${socket.id || 'none'}, reason=${String(reason || 'unknown').slice(0, 80)}).`);
   fleetProtocolAccepted = false;
   disposeCurrentFleetManager();
   fleetManager = null;
@@ -420,6 +457,7 @@ socket.on('disconnect', (reason) => {
 socket.on('connect_error', (err) => {
   // Log only the Socket.IO error type; message/description may contain server or transport details.
   console.error(`[SOCKET] Connection error (type=${err?.type || 'unknown'}).`);
+  console.warn(`[SOCKET_DIAG] Socket connect_error (connectionId=${agentConnectionId}, type=${String(err?.type || err?.name || 'unknown').slice(0, 60)}, code=${String(err?.code || 'none').slice(0, 60)}).`);
 });
 
 socket.on('ack_job_completed', ({ jobId }) => {
