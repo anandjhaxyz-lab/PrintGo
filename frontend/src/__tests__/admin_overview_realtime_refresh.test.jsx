@@ -274,4 +274,17 @@ describe('Phase 3.12 — Admin Dashboard Real-Time Overview Refresh & Debounce',
     ).length;
     expect(callsAfter).toBe(callsBefore);
   });
+  it('Does not schedule overview refresh for a device-only compatibility telemetry event', async () => {
+    render(<AdminDashboard />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+    const callsBefore = axios.get.mock.calls.filter((c) => c[0].includes('/api/admin/analytics/overview')).length;
+    act(() => socketListeners['printer_status_update']({
+      machineId: 'm-001', printerDeviceId: 'device-epson', printerName: 'EPSON L6460 Series',
+      telemetry: { memoryUsage: '42.50%', uptime: '12345s', platform: 'win32', arch: 'x64' },
+      lastTelemetryAt: '2026-12-11T08:49:36.785Z',
+    }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    const callsAfter = axios.get.mock.calls.filter((c) => c[0].includes('/api/admin/analytics/overview')).length;
+    expect(callsAfter).toBe(callsBefore);
+  });
 });

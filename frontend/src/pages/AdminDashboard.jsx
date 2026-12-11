@@ -297,24 +297,30 @@ const AdminDashboard = () => {
     });
 
     socket.on('printer_status_update', (status) => {
-      setPrinterStatus({ isError: status.isError, message: status.errorMessage || 'Online' });
       if (status.telemetry) {
         setTelemetryHistory(prev => appendPrinterDeviceTelemetryHistory(prev, status));
       }
-      if (status?.machineId) {
+      // Child-printer compatibility telemetry is not authoritative Machine health.
+      const hasMachineHealth = typeof status?.isReady === 'boolean' ||
+        typeof status?.isError === 'boolean' || typeof status?.isOnline === 'boolean';
+      if (status?.machineId && hasMachineHealth) {
+        setPrinterStatus({
+          isError: typeof status.isError === 'boolean' ? status.isError :
+            typeof status.isReady === 'boolean' ? !status.isReady : !status.isOnline,
+          message: status.errorMessage || status.statusMessage || (status.isReady === true ? 'Online' : 'Printer status updated')
+        });
         setMachines(prev => prev.map(m => {
-          if (m.id === status.machineId) {
-            return {
-              ...m,
-              printerModel: status.printerModel || status.printerName || m.printerModel || 'Unknown',
-              connectionType: status.connectionType || m.connectionType || 'Unknown',
-              paymentMode: status.paymentMode || m.paymentMode || 'CASH_AT_COUNTER',
-              isOnline: typeof status.isReady === 'boolean' ? status.isReady : !status.isError,
-              hardwareStatus: status.status || m.hardwareStatus,
-              statusMessage: status.statusMessage || m.statusMessage,
-              lastOnline: new Date().toISOString(),
-            };
-          }
+          if (m.id === status.machineId) return {
+            ...m,
+            printerModel: status.printerModel || m.printerModel || 'Unknown',
+            connectionType: status.connectionType || m.connectionType || 'Unknown',
+            paymentMode: status.paymentMode || m.paymentMode || 'CASH_AT_COUNTER',
+            isOnline: typeof status.isReady === 'boolean' ? status.isReady :
+              typeof status.isOnline === 'boolean' ? status.isOnline : !status.isError,
+            hardwareStatus: status.status || m.hardwareStatus,
+            statusMessage: status.statusMessage || m.statusMessage,
+            lastOnline: new Date().toISOString(),
+          };
           return m;
         }));
         scheduleOverviewRefresh();
