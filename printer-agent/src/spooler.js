@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const { evaluatePrinterReadiness } = require('./printerStatusMapping');
 const { hasMatchingPrintCompletionEvent, buildPrintCompletionEventQueryCommand } = require('./printCompletionEvent');
+const { execWindowsCommand } = require('./windowsCommandQueue');
 
 function encodePowerShellValue(value) {
   return Buffer.from(String(value), 'utf16le').toString('base64');
@@ -104,6 +105,43 @@ class SpoolerMonitor {
     this.isCheckingStatus = false;
   }
 
+  reportStatusQueryError(socket, message = 'Windows printer inventory unavailable') {
+    if (this.disposed) return;
+    // An untrusted or failed inventory must never leave an old physical port reported as current.
+    this.portName = 'Unknown';
+    this.connectionType = 'Unknown';
+    this.emitStatus(socket, true, message, 'Unknown');
+  }
+
+  checkPrinterStatusFromInventory(socket, printerRecord) {
+    if (this.disposed || !this.printerName || this.printerName === 'SimulationMode') return;
+
+    const reportedName = printerRecord && typeof printerRecord.windowsPrinterName === 'string'
+      ? printerRecord.windowsPrinterName.trim()
+      : '';
+    if (!reportedName || reportedName.toLowerCase() !== this.printerName.trim().toLowerCase()) {
+      this.reportStatusQueryError(socket, 'Printer Queue Missing or Renamed');
+      return;
+    }
+
+    const rawPort = typeof printerRecord.portName === 'string' ? printerRecord.portName.trim() : '';
+    if (!rawPort) {
+      this.reportStatusQueryError(socket, 'Printer Port Binding Not Verified');
+      return;
+    }
+
+    const connectionType = classifyConnection(rawPort);
+    this.portName = rawPort;
+    this.connectionType = connectionType;
+
+    const readiness = evaluatePrinterReadiness(printerRecord);
+    const isError = !readiness.canPrint;
+    const errorMessage = readiness.message || (isError
+      ? (readiness.reason || 'Printer Status Not Verified')
+      : '');
+    this.emitStatus(socket, isError, errorMessage, connectionType);
+  }
+
   checkPrinterStatus(socket) {
     if (this.disposed) return;
     if (!this.printerName || this.printerName === 'SimulationMode') return;
@@ -113,7 +151,7 @@ class SpoolerMonitor {
     const isCurrent = () => !this.disposed && this.statusCheckGeneration === generation;
     
     if (this.isWin) {
-      this.execFile('powershell.exe', [
+      execWindowsCommand(this.execFile, 'powershell.exe', [
         '-NoProfile',
         '-NonInteractive',
         '-ExecutionPolicy',
@@ -312,7 +350,7 @@ class SpoolerMonitor {
         if (this.isWin) {
           const expectedDocumentName = path.basename(localFilePath);
           const eventQueryStart = new Date(monitoringStartedAt.getTime() - 5000);
-          this.execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', buildPrintCompletionEventQueryCommand(eventQueryStart)], { timeout: 10000, maxBuffer: 1024 * 1024, windowsHide: true }, (eventError, eventStdout) => {
+          execWindowsCommand(this.execFile, 'powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', buildPrintCompletionEventQueryCommand(eventQueryStart)], { timeout: 10000, maxBuffer: 1024 * 1024, windowsHide: true }, (eventError, eventStdout) => {
             if (eventError) return emitAmbiguous('Spooler timeout; PrintService completion evidence unavailable');
             let events = [];
             try { const raw = (eventStdout || '').trim(); events = raw ? JSON.parse(raw) : []; }
@@ -330,7 +368,7 @@ class SpoolerMonitor {
 
       if (this.isWin) {
         isPollingExecution = true;
-        this.execFile('powershell.exe', [
+        execWindowsCommand(this.execFile, 'powershell.exe', [
           '-NoProfile',
           '-NonInteractive',
           '-Command',
@@ -371,12 +409,16 @@ class SpoolerMonitor {
                 clearInterval(pollSpooler);
                 console.error(`❌ Physical Print Error for Job ${jobId}: ${status}`);
                 socket.emit('print_physical_error', { jobId, error: status, ...eventBinding });
-                this.execFile('powershell.exe', [
+                execWindowsCommand(this.execFile, 'powershell.exe', [
                   '-NoProfile',
                   '-NonInteractive',
                   '-Command',
                   buildRemovePrintJobCommand(this.printerName, jobId)
-                ], { timeout: 5000 });
+                ], { timeout: 5000 }, (removeError) => {
+                  if (removeError) {
+                    console.warn('[SPOOLER] Could not remove failed print job from queue: ' + removeError.code);
+                  }
+                }, { label: 'spooler-job-remove' });
                 if (fs.existsSync(localFilePath)) fs.unlinkSync(localFilePath);
               }
             } else if (wasSeenInQueue) {

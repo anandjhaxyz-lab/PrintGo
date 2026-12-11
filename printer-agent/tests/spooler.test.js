@@ -429,9 +429,10 @@ describe('SpoolerMonitor', () => {
       // First query finishes
       pendingCallback(null, mockCim());
 
-      // Subsequent call should now proceed
+      // Subsequent call should now proceed and complete so the shared queue slot is released.
       monitor.checkPrinterStatus(mockSocket);
       expect(mockExecFile).toHaveBeenCalledTimes(2);
+      pendingCallback(null, mockCim());
     });
 
     it('does not emit a Windows status result after monitor disposal', () => {
@@ -659,7 +660,10 @@ describe('SpoolerMonitor', () => {
       
       mockExecFile.mockImplementation((cmd, args, a3, a4) => {
         const callback = typeof a3 === 'function' ? a3 : a4;
-        if (args.join(' ').includes('Remove-PrintJob')) return; // ignore delete call
+        if (args.join(' ').includes('Remove-PrintJob')) {
+          callback(null, '');
+          return;
+        }
         callback(null, JSON.stringify({ DocumentName: jobId, JobStatus: 'PaperJam' }));
       });
 
@@ -687,6 +691,82 @@ describe('SpoolerMonitor', () => {
       // Advance past 120 seconds
       jest.advanceTimersByTime(2000);
       expect(mockSocket.emit).toHaveBeenCalledWith('print_physical_ambiguous', expect.objectContaining({ jobId }));
+    });
+  });
+
+  describe('shared Windows inventory status', () => {
+    it('emits current idle status from a shared inventory record without another PowerShell call', () => {
+      const deviceMonitor = new SpoolerMonitor({
+        execFile: mockExecFile,
+        printerName: 'TestPrinter',
+        printerDeviceId: 'device-123',
+        platform: 'win32'
+      });
+      const record = {
+        windowsPrinterName: 'TestPrinter',
+        portName: '192.168.1.7',
+        connectionType: 'Network',
+        printerStatus: 3,
+        extendedPrinterStatus: 2,
+        detectedErrorState: 0,
+        extendedDetectedErrorState: 0,
+        workOffline: false
+      };
+
+      deviceMonitor.checkPrinterStatusFromInventory(mockSocket, record);
+
+      expect(mockExecFile).not.toHaveBeenCalled();
+      expect(mockSocket.emit).toHaveBeenCalledWith('printer_status_update', expect.objectContaining({
+        printerName: 'TestPrinter',
+        printerDeviceId: 'device-123',
+        isError: false,
+        errorMessage: '',
+        connectionType: 'Network',
+        telemetry: expect.objectContaining({ portName: '192.168.1.7' })
+      }));
+    });
+
+    it('clears stale port metadata when the queue is not present in the shared inventory', () => {
+      monitor.portName = 'USB001';
+      monitor.connectionType = 'USB';
+
+      monitor.checkPrinterStatusFromInventory(mockSocket, {
+        windowsPrinterName: 'Different Printer',
+        portName: 'USB001',
+        printerStatus: 3,
+        extendedPrinterStatus: 2,
+        detectedErrorState: 0,
+        extendedDetectedErrorState: 0,
+        workOffline: false
+      });
+
+      expect(mockSocket.emit).toHaveBeenCalledWith('printer_status_update', expect.objectContaining({
+        printerName: 'TestPrinter',
+        isError: true,
+        errorMessage: 'Printer Queue Missing or Renamed',
+        connectionType: 'Unknown',
+        telemetry: expect.objectContaining({ portName: undefined })
+      }));
+      expect(mockExecFile).not.toHaveBeenCalled();
+    });
+
+    it('fails closed for offline or incomplete telemetry from the shared inventory', () => {
+      monitor.checkPrinterStatusFromInventory(mockSocket, {
+        windowsPrinterName: 'TestPrinter',
+        portName: 'USB001',
+        printerStatus: 7,
+        extendedPrinterStatus: 7,
+        detectedErrorState: 0,
+        extendedDetectedErrorState: 0,
+        workOffline: true
+      });
+
+      expect(mockSocket.emit).toHaveBeenCalledWith('printer_status_update', expect.objectContaining({
+        printerName: 'TestPrinter',
+        isError: true,
+        errorMessage: 'Printer Offline'
+      }));
+      expect(mockExecFile).not.toHaveBeenCalled();
     });
   });
 });
