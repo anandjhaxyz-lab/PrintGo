@@ -1006,6 +1006,18 @@ async function testF2() {
   assert(info.success === true, 'Pre-scan must return success');
   assert(info.printer.name === machineA.name, 'Must return printer name');
   assert(info.printer.model === machineA.printerModel, 'Must return printer model');
+  assert(
+    printerQrService.resolvePrinterModel(null, 'HP LaserJet M1136', 'EPSON L6460 Series') === 'HP LaserJet M1136',
+    'Dedicated printer display name must be preferred when its model is missing'
+  );
+  assert(
+    printerQrService.resolvePrinterModel('HP LaserJet Professional M1136 MFP', 'HP LaserJet M1136', 'EPSON L6460 Series') === 'HP LaserJet Professional M1136 MFP',
+    'Dedicated printer model must take precedence over parent Machine model'
+  );
+  assert(
+    printerQrService.resolvePrinterModel(null, null, 'EPSON L6460 Series') === 'EPSON L6460 Series',
+    'Legacy QR must retain parent Machine model fallback'
+  );
   assert(!info.machineId, 'Must NOT expose internal machine UUID');
   assert(!info.machineKey, 'Must NOT expose agent machineKey');
 }
