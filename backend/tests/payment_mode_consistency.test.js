@@ -316,7 +316,7 @@ describe('PrintGo Unified Payment Mode Consistency Suite', () => {
 
       const capabilities = machinesService.getPaymentModeCapabilities();
       expect(capabilities.CASHFREE_ONLINE.available).toBe(false);
-      expect(capabilities.CASHFREE_ONLINE.description).toContain('Merchant KYC verification is pending approval');
+      expect(capabilities.CASHFREE_ONLINE.description).toContain('explicit Staging-only Sandbox testing flag');
     });
 
     test('Updating machine to CASHFREE_ONLINE fails closed when KYC is unapproved', async () => {
@@ -334,9 +334,52 @@ describe('PrintGo Unified Payment Mode Consistency Suite', () => {
 
       await expect(
         machinesService.updateMachinePaymentMode('mach-1', 'CASHFREE_ONLINE', { role: 'SUPERADMIN' }, null)
-      ).rejects.toThrow('Merchant KYC verification is pending approval with Cashfree.');
+      ).rejects.toThrow('explicit Staging-only sandbox test flag');
     });
 
+    test('Sandbox payment mode is permitted only with explicit opt-in on the named Staging Render service', async () => {
+      process.env.APP_ENV = 'staging';
+      process.env.RENDER_SERVICE_NAME = 'printgo-backend-staging';
+      process.env.CASHFREE_ENV = 'sandbox';
+      process.env.CASHFREE_APP_ID = 'TEST_valid_app_id';
+      process.env.CASHFREE_SECRET_KEY = 'cfsk_ma_test_valid_key';
+      process.env.CASHFREE_SANDBOX_TESTING_ENABLED = 'true';
+      delete process.env.CASHFREE_KYC_VERIFIED;
+      delete process.env.CASHFREE_MERCHANT_KYC_APPROVED;
+      prisma.machine.findUnique.mockResolvedValue({ id: 'mach-1', paymentMode: 'CASH_AT_COUNTER', companyId: 'comp-1' });
+      prisma.machine.update.mockResolvedValue({ id: 'mach-1', paymentMode: 'CASHFREE_ONLINE', companyId: 'comp-1' });
+      const updated = await machinesService.updateMachinePaymentMode('mach-1', 'CASHFREE_ONLINE', { role: 'SUPERADMIN', email: 'admin@test.local' }, null);
+      expect(updated.paymentMode).toBe('CASHFREE_ONLINE');
+      expect(prisma.machine.update).toHaveBeenCalledWith(expect.objectContaining({ data: { paymentMode: 'CASHFREE_ONLINE' } }));
+    });
+
+    test('Sandbox payment mode remains blocked outside the named Staging Render service', async () => {
+      process.env.APP_ENV = 'staging';
+      process.env.RENDER_SERVICE_NAME = 'some-other-service';
+      process.env.CASHFREE_ENV = 'sandbox';
+      process.env.CASHFREE_APP_ID = 'TEST_valid_app_id';
+      process.env.CASHFREE_SECRET_KEY = 'cfsk_ma_test_valid_key';
+      process.env.CASHFREE_SANDBOX_TESTING_ENABLED = 'true';
+      prisma.machine.findUnique.mockResolvedValue({ id: 'mach-1', paymentMode: 'CASH_AT_COUNTER', companyId: 'comp-1' });
+      await expect(machinesService.updateMachinePaymentMode('mach-1', 'CASHFREE_ONLINE', { role: 'SUPERADMIN' }, null))
+        .rejects.toThrow('explicit Staging-only sandbox test flag');
+      expect(prisma.machine.update).not.toHaveBeenCalled();
+    });
+
+    test('Production payment mode still requires explicit merchant KYC approval', async () => {
+      process.env.APP_ENV = 'production';
+      process.env.CASHFREE_ENV = 'production';
+      process.env.CASHFREE_APP_ID = 'LIVE_valid_app_id';
+      process.env.CASHFREE_SECRET_KEY = 'cfsk_ma_prod_valid_key';
+      process.env.RENDER_SERVICE_NAME = 'printgo-backend-production';
+      process.env.CASHFREE_SANDBOX_TESTING_ENABLED = 'true';
+      delete process.env.CASHFREE_KYC_VERIFIED;
+      delete process.env.CASHFREE_MERCHANT_KYC_APPROVED;
+      prisma.machine.findUnique.mockResolvedValue({ id: 'mach-1', paymentMode: 'CASH_AT_COUNTER', companyId: 'comp-1' });
+      await expect(machinesService.updateMachinePaymentMode('mach-1', 'CASHFREE_ONLINE', { role: 'SUPERADMIN' }, null))
+        .rejects.toThrow('Merchant KYC verification is pending approval with Cashfree.');
+      expect(prisma.machine.update).not.toHaveBeenCalled();
+    });
     test('Updating machine to DEMO_SIMULATION fails closed outside authorized Staging environment', async () => {
       // Unset staging env
       delete process.env.APP_ENV;
