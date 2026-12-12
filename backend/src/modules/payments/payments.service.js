@@ -139,6 +139,12 @@ const createOrder = async (jobId, options = {}) => {
           printerStatuses: {
             take: 1,
             orderBy: { timestamp: 'desc' }
+          },
+          // Multi-printer payment readiness must evaluate the active child queues,
+          // not fall back to a potentially stale legacy PrinterStatus row.
+          printerDevices: {
+            where: { status: 'ACTIVE' },
+            orderBy: { sortOrder: 'asc' }
           }
         }
       }

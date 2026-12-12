@@ -191,6 +191,122 @@ describe('Batch A: Cashfree Order Idempotency, Concurrency & Recovery', () => {
   });
 
   // -------------------------------------------------------------------------
+  // TEST A1.1: Multi-printer readiness is loaded by the payment guard
+  // -------------------------------------------------------------------------
+  test('A1.1: Fresh ONLINE active child printer passes readiness even when legacy telemetry is stale', async () => {
+    const now = new Date();
+    const staleLegacyStatus = {
+      isOnline: false,
+      paperStatus: 'UNKNOWN',
+      jamStatus: false,
+      timestamp: new Date(now.getTime() - 10 * 60 * 1000)
+    };
+    const activeDevice = {
+      id: 'printer-device-epson',
+      displayName: 'EPSON L6460 Series',
+      windowsPrinterName: 'EPSON L6460 Series',
+      status: 'ACTIVE',
+      healthStatus: 'ONLINE',
+      lastTelemetryAt: now,
+      updatedAt: now,
+      sortOrder: 1
+    };
+    prisma.printJob.findUnique.mockResolvedValue({
+      ...mockJob,
+      machine: {
+        ...mockMachine,
+        lastOnline: now,
+        printerStatuses: [staleLegacyStatus],
+        printerDevices: [activeDevice]
+      }
+    });
+    // Stop after the readiness guard, before any order/payment mutation or gateway call.
+    prisma.payment.findFirst.mockResolvedValue({ id: 'already-successful' });
+
+    await expect(paymentsService.createOrder('JOB123')).rejects.toThrow(
+      'A successful payment already exists for this job'
+    );
+
+    expect(prisma.printJob.findUnique).toHaveBeenCalledWith(expect.objectContaining({
+      include: expect.objectContaining({
+        machine: expect.objectContaining({
+          include: expect.objectContaining({
+            printerDevices: {
+              where: { status: 'ACTIVE' },
+              orderBy: { sortOrder: 'asc' }
+            }
+          })
+        })
+      })
+    }));
+    expect(prisma.payment.findFirst).toHaveBeenCalled();
+    expect(prisma.payment.create).not.toHaveBeenCalled();
+  });
+
+  // -------------------------------------------------------------------------
+  // TEST A1.2: Active child devices with stale telemetry fail closed
+  // -------------------------------------------------------------------------
+  test('A1.2: Stale active child telemetry blocks payment even if legacy status looks online', async () => {
+    const now = new Date();
+    prisma.printJob.findUnique.mockResolvedValue({
+      ...mockJob,
+      machine: {
+        ...mockMachine,
+        lastOnline: now,
+        printerStatuses: [{
+          isOnline: true,
+          paperStatus: 'OK',
+          jamStatus: false,
+          timestamp: now
+        }],
+        printerDevices: [{
+          id: 'printer-device-epson',
+          displayName: 'EPSON L6460 Series',
+          windowsPrinterName: 'EPSON L6460 Series',
+          status: 'ACTIVE',
+          healthStatus: 'ONLINE',
+          lastTelemetryAt: new Date(now.getTime() - 4 * 60 * 1000),
+          updatedAt: new Date(now.getTime() - 4 * 60 * 1000),
+          sortOrder: 1
+        }]
+      }
+    });
+
+    await expect(paymentsService.createOrder('JOB123')).rejects.toThrow(
+      'Printer is currently unavailable (Printer Status Unavailable)'
+    );
+    expect(prisma.payment.findFirst).not.toHaveBeenCalled();
+    expect(prisma.payment.create).not.toHaveBeenCalled();
+  });
+
+  // -------------------------------------------------------------------------
+  // TEST A1.3: Legacy single-printer fallback remains supported
+  // -------------------------------------------------------------------------
+  test('A1.3: Empty active child-device list preserves fresh legacy PrinterStatus fallback', async () => {
+    const now = new Date();
+    prisma.printJob.findUnique.mockResolvedValue({
+      ...mockJob,
+      machine: {
+        ...mockMachine,
+        lastOnline: now,
+        printerStatuses: [{
+          isOnline: true,
+          paperStatus: 'OK',
+          jamStatus: false,
+          timestamp: now
+        }],
+        printerDevices: []
+      }
+    });
+    prisma.payment.findFirst.mockResolvedValue({ id: 'already-successful' });
+
+    await expect(paymentsService.createOrder('JOB123')).rejects.toThrow(
+      'A successful payment already exists for this job'
+    );
+    expect(prisma.payment.findFirst).toHaveBeenCalled();
+  });
+
+  // -------------------------------------------------------------------------
   // TEST A2.1: Stale Order Expired at Gateway -> Mints Fresh Attempt
   // -------------------------------------------------------------------------
   test('A2.1: Stale order (>15m) confirmed EXPIRED at gateway marks old FAILED and creates new attempt', async () => {
