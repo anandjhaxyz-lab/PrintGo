@@ -134,6 +134,10 @@ export const PrinterFleetApprovalPanel = ({ currentUser, printerDeviceStatuses =
   }, [loadFleet, refreshKey]);
 
   useEffect(() => {
+    if (discoveries.length > 0) setShowPendingDiscoveries(true);
+  }, [discoveries.length]);
+
+  useEffect(() => {
     const clockInterval = setInterval(() => setTelemetryClockMs(Date.now()), 15_000);
     return () => clearInterval(clockInterval);
   }, []);
@@ -357,9 +361,9 @@ export const PrinterFleetApprovalPanel = ({ currentUser, printerDeviceStatuses =
             <Printer size={20} color="#1d4ed8" />
           </div>
           <div>
-            <h3 style={{ margin: 0, fontSize: '0.95rem', color: '#0f172a' }}>Multi-Printer Fleet</h3>
+            <h3 style={{ margin: 0, fontSize: '0.95rem', color: '#0f172a' }}>Physical Printer Registry</h3>
             <p style={{ margin: '3px 0 0', fontSize: '0.75rem', color: '#64748b' }}>
-              Review discovered Windows queues, approve each physical device, and issue its permanent customer QR.
+              A Machine is the Windows PC running the Agent. Each physical Windows printer queue must be approved separately before its own permanent QR can be issued.
             </p>
           </div>
         </div>

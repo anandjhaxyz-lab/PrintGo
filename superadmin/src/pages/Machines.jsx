@@ -1,93 +1,132 @@
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '../context/AuthContext';
-import { Key } from 'lucide-react';
+import { AlertCircle, CheckCircle2, MonitorSmartphone, Printer, RefreshCw } from 'lucide-react';
+
+const adminConsoleUrl = (import.meta.env.VITE_ADMIN_CONSOLE_URL || '').trim();
+const getMachinePrinters = (machine) => Array.isArray(machine?.printerDevices) ? machine.printerDevices : [];
+const getApprovedPrinterCount = (machine) => getMachinePrinters(machine).filter((device) =>
+  device?.status === 'ACTIVE' && typeof device?.windowsPrinterName === 'string' && device.windowsPrinterName.trim()
+).length;
 
 export default function Machines() {
   const [machines, setMachines] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState('');
 
-  useEffect(() => {
-    const fetchMachines = async () => {
-      try {
-        const res = await api.get('/admin/machines');
-        setMachines(res.data.data.machines);
-      } catch (error) {
-        console.error('Failed to fetch machines', error);
-      } finally {
-        setLoading(false);
-      }
-    };
-    fetchMachines();
+  const fetchMachines = useCallback(async () => {
+    setRefreshing(true);
+    setError('');
+    try {
+      const res = await api.get('/admin/machines');
+      const rows = res.data?.data?.machines ?? res.data?.machines ?? [];
+      setMachines(Array.isArray(rows) ? rows : []);
+    } catch (fetchError) {
+      setError(fetchError.response?.data?.error || fetchError.response?.data?.message || fetchError.message || 'Failed to load machine inventory.');
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
   }, []);
 
-  const getStatusBadge = (status) => {
-    switch (status) {
-      case 'ACTIVE': return <span className="badge success">ACTIVE</span>;
-      case 'INACTIVE': return <span className="badge danger" style={{ background: 'rgba(255,255,255,0.1)', color: '#94a3b8' }}>INACTIVE</span>;
-      case 'MAINTENANCE': return <span className="badge" style={{ background: 'rgba(245, 158, 11, 0.1)', color: '#f59e0b' }}>MAINTENANCE</span>;
-      default: return <span className="badge">{status}</span>;
-    }
-  };
+  useEffect(() => { fetchMachines(); }, [fetchMachines]);
 
-  const getHealthBadge = (health) => {
-    if (health === 'ONLINE' || health === 'OK') return <span className="badge success">Healthy</span>;
-    if (health === 'PAPER_OUT') return <span className="badge" style={{ background: 'rgba(245, 158, 11, 0.1)', color: '#f59e0b' }}>Paper Out</span>;
-    if (health === 'ERROR' || health === 'OFFLINE') return <span className="badge danger">{health}</span>;
-    return <span className="badge">{health}</span>;
-  };
+  const totals = useMemo(() => ({
+    machines: machines.length,
+    online: machines.filter((machine) => machine.agentOnline === true).length,
+    printers: machines.reduce((sum, machine) => sum + getApprovedPrinterCount(machine), 0),
+    withoutPrinter: machines.filter((machine) => getApprovedPrinterCount(machine) === 0).length
+  }), [machines]);
+
+  const badge = (label, tone = 'neutral') => (
+    <span className={'badge ' + (tone === 'success' ? 'success' : tone === 'danger' ? 'danger' : '')} style={{ whiteSpace: 'nowrap' }}>{label || 'Unknown'}</span>
+  );
 
   return (
     <div className="glass-panel">
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '32px' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '16px', flexWrap: 'wrap', marginBottom: '22px' }}>
         <div>
-          <h1>Machines</h1>
-          <p className="subtitle" style={{ marginBottom: 0 }}>Global overview of all deployed kiosks.</p>
+          <h1 style={{ marginBottom: '6px' }}>Machine Fleet</h1>
+          <p className="subtitle" style={{ marginBottom: 0 }}>Windows PCs and their connected Printer Agents. Physical printers are tracked separately.</p>
         </div>
-        <button style={{ background: 'var(--accent)', color: 'white', border: 'none', padding: '10px 16px', borderRadius: '8px', cursor: 'pointer', fontWeight: '500' }}>
-          + Provision Machine
+        <button type="button" onClick={fetchMachines} disabled={refreshing} style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', background: 'var(--accent)', color: 'white', border: 'none', padding: '10px 14px', borderRadius: '8px', cursor: refreshing ? 'wait' : 'pointer', fontWeight: 600 }}>
+          <RefreshCw size={15} className={refreshing ? 'animate-spin' : ''} /> Refresh fleet
         </button>
       </div>
 
-      <div className="table-container">
-        {loading ? (
-          <p>Loading machines...</p>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '12px', marginBottom: '20px' }}>
+        {[
+          { label: 'Windows Machines', value: totals.machines, icon: MonitorSmartphone },
+          { label: 'Agent online', value: totals.online, icon: CheckCircle2 },
+          { label: 'Approved physical printers', value: totals.printers, icon: Printer },
+          { label: 'Machines without approved printer', value: totals.withoutPrinter, icon: AlertCircle }
+        ].map((item) => (
+          <div key={item.label} style={{ border: '1px solid var(--border-color, #334155)', borderRadius: '10px', padding: '14px', minWidth: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--text-secondary)', fontSize: '0.78rem' }}><item.icon size={16} />{item.label}</div>
+            <div style={{ fontSize: '1.6rem', fontWeight: 700, marginTop: '7px' }}>{item.value}</div>
+          </div>
+        ))}
+      </div>
+
+      <section style={{ border: '1px solid rgba(59,130,246,0.35)', background: 'rgba(59,130,246,0.07)', borderRadius: '10px', padding: '14px 16px', marginBottom: '20px' }}>
+        <h2 style={{ fontSize: '0.95rem', margin: '0 0 8px' }}>Commissioning workflow</h2>
+        <ol style={{ margin: '0 0 10px', paddingLeft: '20px', color: 'var(--text-secondary)', fontSize: '0.82rem', lineHeight: 1.7 }}>
+          <li>Provision the Windows Machine and securely save its one-time Machine Key.</li>
+          <li>Connect its Agent and wait for printer discovery.</li>
+          <li>Approve each exact Windows printer queue separately.</li>
+          <li>Issue a permanent QR for each approved physical printer.</li>
+        </ol>
+        <p style={{ margin: 0, color: 'var(--text-secondary)', fontSize: '0.78rem' }}>
+          A Machine is not a printer. A <strong>DISCOVERY_REQUIRED</strong> placeholder is not a confirmed physical device. Legacy Machine QR and per-printer QR are different identifiers.
+        </p>
+        {adminConsoleUrl ? (
+          <a href={adminConsoleUrl} target="_blank" rel="noreferrer" style={{ display: 'inline-flex', marginTop: '12px', color: 'var(--accent)', fontWeight: 700, fontSize: '0.82rem' }}>
+            Open Admin Console → Printers
+          </a>
         ) : (
+          <p style={{ margin: '10px 0 0', fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
+            Printer discovery approvals and per-printer QR management are performed in Admin Console → Printers.
+          </p>
+        )}
+      </section>
+
+      {error && <div role="alert" style={{ background: 'rgba(239,68,68,0.1)', color: 'var(--danger)', padding: '10px 12px', borderRadius: '8px', marginBottom: '14px' }}>{error}</div>}
+
+      <div className="table-container">
+        {loading ? <p>Loading machine inventory...</p> : (
           <table>
             <thead>
               <tr>
-                <th>Machine Name</th>
-                <th>Company</th>
-                <th>Location</th>
-                <th>Secret Key</th>
-                <th>Account Status</th>
-                <th>Hardware Health</th>
+                <th>Machine / Windows PC</th><th>Company</th><th>Location</th><th>Machine status</th><th>Agent connection</th><th>Printer readiness</th><th>Approved printers</th><th>Setup state</th>
               </tr>
             </thead>
             <tbody>
-              {machines.map(machine => (
-                <tr key={machine.id}>
-                  <td style={{ fontWeight: '500' }}>{machine.name}</td>
-                  <td>{machine.company?.name || 'Unassigned'}</td>
-                  <td>{machine.location || 'Unknown'}</td>
-                  <td>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontFamily: 'monospace', color: 'var(--accent)' }}>
-                      <Key size={14} />
-                      Issued securely at provisioning
-                    </div>
-                  </td>
-                  <td>{getStatusBadge(machine.status)}</td>
-                  <td>{getHealthBadge(machine.healthStatus)}</td>
-                </tr>
-              ))}
-              {machines.length === 0 && (
-                <tr>
-                  <td colSpan="6" style={{ textAlign: 'center', padding: '24px', color: 'var(--text-secondary)' }}>No machines provisioned.</td>
-                </tr>
-              )}
+              {machines.map((machine) => {
+                const approvedCount = getApprovedPrinterCount(machine);
+                const agentOnline = machine.agentOnline === true;
+                return (
+                  <tr key={machine.id}>
+                    <td style={{ fontWeight: 600 }}>{machine.name || 'Unnamed Machine'}</td>
+                    <td>{machine.company?.name || 'Unassigned'}</td>
+                    <td>{machine.location || 'Location not set'}</td>
+                    <td>{badge(machine.status, machine.status === 'ACTIVE' ? 'success' : 'neutral')}</td>
+                    <td>{badge(agentOnline ? 'Agent online' : 'Agent offline / unknown', agentOnline ? 'success' : 'danger')}</td>
+                    <td>{badge(machine.isOnline === true ? 'Ready' : (machine.hardwareStatus || 'Not ready'), machine.isOnline === true ? 'success' : 'neutral')}
+                      {machine.statusMessage && <div style={{ color: 'var(--text-secondary)', fontSize: '0.7rem', marginTop: '4px' }}>{machine.statusMessage}</div>}
+                    </td>
+                    <td>{approvedCount}</td>
+                    <td>{approvedCount > 0 ? badge('Physical printer registered', 'success') : badge('No approved printer')}</td>
+                  </tr>
+                );
+              })}
+              {machines.length === 0 && <tr><td colSpan="8" style={{ textAlign: 'center', padding: '24px', color: 'var(--text-secondary)' }}>No machines provisioned.</td></tr>}
             </tbody>
           </table>
         )}
       </div>
+      <p style={{ marginTop: '12px', color: 'var(--text-secondary)', fontSize: '0.72rem' }}>
+        Machine Keys are never displayed in this inventory. The key is shown only once at provisioning.
+      </p>
     </div>
   );
 }
