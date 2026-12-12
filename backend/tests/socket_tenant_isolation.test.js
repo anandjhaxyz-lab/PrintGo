@@ -209,7 +209,8 @@ describe('Socket.IO Tenant Isolation & Global Admin Room Boundary', () => {
       },
       $transaction: jest.fn(async (cb) => cb({
         printerDiscovery: {
-          upsert: jest.fn().mockResolvedValue({ id: 'disc-1' })
+          upsert: jest.fn().mockResolvedValue({ id: 'disc-1' }),
+          updateMany: jest.fn().mockResolvedValue({ count: 0 })
         }
       }))
     };

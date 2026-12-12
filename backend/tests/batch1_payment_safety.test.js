@@ -155,8 +155,31 @@ async function runBatch1Suite() {
     { expiresIn: '1h' }
   );
 
+  const createSession = async (code, machineId = machineA.id) => prisma.session.upsert({
+    where: { code },
+    create: {
+      code,
+      machineId,
+      status: 'WAITING_FOR_MOBILE',
+      expiresAt: new Date(Date.now() + 60 * 60 * 1000)
+    },
+    update: {
+      machineId,
+      status: 'WAITING_FOR_MOBILE',
+      expiresAt: new Date(Date.now() + 60 * 60 * 1000)
+    }
+  });
+
   let jobSeq = 1;
   const createJob = async ({ machine = machineA, sessionId = `sess_${suffix}_1`, cost = 12 } = {}) => {
+    await createSession(sessionId, machine.id);
+    await prisma.machine.update({
+      where: { id: machine.id },
+      data: { status: 'ACTIVE', lastOnline: new Date() }
+    });
+    await prisma.printerStatus.create({
+      data: { machineId: machine.id, isOnline: true, paperStatus: 'OK', tonerStatus: 'OK', jamStatus: false, timestamp: new Date() }
+    });
     const shortId = `b1j${suffix.toString().slice(-5)}${jobSeq++}`;
     return prisma.printJob.create({
       data: {
@@ -221,42 +244,35 @@ async function runBatch1Suite() {
       }
     });
 
-    // 3. Demo payment blocked when unauthenticated or session does not own job
-    await test('3. Demo payment requires auth & rejects cross-session / cross-machine callers', async () => {
+    // 3. Demo payment remains fail-closed outside the exact Render Staging service identity
+    await test('3. Demo payment remains disabled outside the authorized Render Staging environment', async () => {
       const ownerSess = `sess_owner_${suffix}`;
-      const otherSess = `sess_attacker_${suffix}`;
       const job = await createJob({ sessionId: ownerSess });
-
-      process.env.ENABLE_DEMO_PAYMENT = 'true';
+      const envSnapshot = {
+        APP_ENV: process.env.APP_ENV,
+        ENABLE_DEMO_PAYMENT: process.env.ENABLE_DEMO_PAYMENT,
+        RENDER: process.env.RENDER,
+        RENDER_SERVICE_ID: process.env.RENDER_SERVICE_ID,
+        RENDER_SERVICE_NAME: process.env.RENDER_SERVICE_NAME,
+        RENDER_GIT_BRANCH: process.env.RENDER_GIT_BRANCH
+      };
       try {
+        process.env.ENABLE_DEMO_PAYMENT = 'true';
         const unauthRes = await request(app).post(`/api/payments/demo-pay/${job.shortId}`).send();
         if (unauthRes.status !== 401) throw new Error(`Expected 401 unauthenticated, got ${unauthRes.status}`);
 
-        const wrongSessToken = makeSessionToken(otherSess, machineA.id);
-        const crossSessRes = await request(app)
+        const ownerRes = await request(app)
           .post(`/api/payments/demo-pay/${job.shortId}`)
-          .set('Authorization', `Bearer ${wrongSessToken}`)
+          .set('Authorization', `Bearer ${makeSessionToken(ownerSess, machineA.id)}`)
           .send();
-        if (crossSessRes.status !== 403) throw new Error(`Expected 403 cross-session, got ${crossSessRes.status}`);
-
-        const wrongMachToken = makeSessionToken(ownerSess, machineB.id);
-        const crossMachRes = await request(app)
-          .post(`/api/payments/demo-pay/${job.shortId}`)
-          .set('Authorization', `Bearer ${wrongMachToken}`)
-          .send();
-        if (crossMachRes.status !== 403) throw new Error(`Expected 403 cross-machine, got ${crossMachRes.status}`);
-
-        // Owner session succeeds when explicitly opted in during non-prod
-        const ownerToken = makeSessionToken(ownerSess, machineA.id);
-        const okRes = await request(app)
-          .post(`/api/payments/demo-pay/${job.shortId}`)
-          .set('Authorization', `Bearer ${ownerToken}`)
-          .send();
-        if (okRes.status !== 200 || okRes.body.job?.status !== 'WAITING') {
-          throw new Error(`Expected owner demo-pay 200/WAITING, got ${okRes.status} (${JSON.stringify(okRes.body)})`);
+        if (ownerRes.status !== 403 || ownerRes.body.error !== 'Demo payment endpoint is disabled') {
+          throw new Error(`Expected fail-closed 403 outside authorized Render Staging, got ${ownerRes.status}: ${JSON.stringify(ownerRes.body)}`);
         }
       } finally {
-        delete process.env.ENABLE_DEMO_PAYMENT;
+        for (const [key, value] of Object.entries(envSnapshot)) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
       }
     });
 
@@ -264,7 +280,10 @@ async function runBatch1Suite() {
     await test('4. Payment verify endpoint requires valid session/user ownership', async () => {
       const ownerSess = `sess_ver_owner_${suffix}`;
       const otherSess = `sess_ver_other_${suffix}`;
+      const otherMachineSess = `sess_ver_machine_b_${suffix}`;
       const job = await createJob({ sessionId: ownerSess });
+      await createSession(otherSess, machineA.id);
+      await createSession(otherMachineSess, machineB.id);
 
       const noAuth = await request(app).get(`/api/payments/verify/${job.shortId}`);
       if (noAuth.status !== 401) throw new Error(`Expected 401 without token, got ${noAuth.status}`);
@@ -276,7 +295,7 @@ async function runBatch1Suite() {
 
       const crossMach = await request(app)
         .get(`/api/payments/verify/${job.shortId}`)
-        .set('Authorization', `Bearer ${makeSessionToken(ownerSess, machineB.id)}`);
+        .set('Authorization', `Bearer ${makeSessionToken(otherMachineSess, machineB.id)}`);
       if (crossMach.status !== 403) throw new Error(`Expected 403 cross-machine, got ${crossMach.status}`);
 
       const validOwner = await request(app)
@@ -323,7 +342,7 @@ async function runBatch1Suite() {
     });
 
     // 6. Payment retry integrity: delayed success webhook from earlier order resolves PrintJob
-    await test('6. Payment retry preserves earlier Payment -> PrintJob link; delayed webhook succeeds cleanly once', async () => {
+    await test('6. Expired payment attempt rejects delayed success; current retry succeeds and dispatches once', async () => {
       dispatchCalls = [];
       const sess = `sess_retry_${suffix}`;
       const job = await createJob({ sessionId: sess, cost: 25 });
@@ -341,7 +360,14 @@ async function runBatch1Suite() {
       if (res1.status !== 200) throw new Error(`Order 1 failed: ${res1.status}`);
       const orderId1 = res1.body.orderId;
 
-      await new Promise(r => setTimeout(r, 15)); // guarantee distinct Date.now() suffix
+      // Simulate a genuine retry: age Order 1 beyond the 15-minute TTL and let
+      // the gateway authoritatively confirm it is EXPIRED before Order 2 is created.
+      await prisma.payment.update({
+        where: { gatewayOrderId: orderId1 },
+        data: { createdAt: new Date(Date.now() - 16 * 60 * 1000) }
+      });
+      const originalGetOrderDetails = cashfreeGateway.getOrderDetails;
+      cashfreeGateway.getOrderDetails = async () => ({ success: true, order_status: 'EXPIRED' });
 
       const res2 = await request(app)
         .post(`/api/payments/order/${job.shortId}`)
@@ -349,6 +375,7 @@ async function runBatch1Suite() {
         .send();
       if (res2.status !== 200) throw new Error(`Order 2 failed: ${res2.status}`);
       const orderId2 = res2.body.orderId;
+      cashfreeGateway.getOrderDetails = originalGetOrderDetails;
 
       if (orderId1 === orderId2) throw new Error('Expected distinct order IDs for retries');
 
@@ -360,7 +387,9 @@ async function runBatch1Suite() {
         throw new Error('Precondition check failed: expected job.paymentId to point to Order 2');
       }
 
-      // Now simulate delayed PAYMENT_SUCCESS_WEBHOOK arriving for EARLIER Order 1!
+      // Simulate a delayed SUCCESS webhook for Order 1 after Cashfree authoritatively
+      // confirmed it EXPIRED and Order 2 became the current payment attempt. The stale
+      // FAILED attempt must not be resurrected or trigger printing.
       axios.get = async (url) => {
         if (url.endsWith('/payments')) {
           return { data: [{ cf_payment_id: 'cf_retry_111', payment_status: 'SUCCESS', payment_group: 'upi', payment_method: { upi: {} } }] };
@@ -387,14 +416,14 @@ async function runBatch1Suite() {
 
       const jobAfter = await prisma.printJob.findUnique({ where: { id: job.id } });
       const p1After = await prisma.payment.findUnique({ where: { id: p1.id } });
-      if (jobAfter.status !== 'WAITING') throw new Error(`Expected job status WAITING, got ${jobAfter.status}`);
-      if (jobAfter.paymentId !== p1.id) throw new Error(`Expected winning paymentId ${p1.id}, got ${jobAfter.paymentId}`);
-      if (p1After.status !== 'SUCCESS') throw new Error(`Expected Payment 1 SUCCESS, got ${p1After.status}`);
-      if (dispatchCalls.filter(id => id === job.shortId).length !== 1) {
-        throw new Error(`Expected exactly 1 print dispatch for ${job.shortId}, got ${dispatchCalls.length}`);
+      if (jobAfter.status !== 'PENDING_PAYMENT') throw new Error(`Expected stale expired attempt not to advance job, got ${jobAfter.status}`);
+      if (jobAfter.paymentId !== p2.id) throw new Error(`Expected current paymentId ${p2.id}, got ${jobAfter.paymentId}`);
+      if (p1After.status !== 'FAILED') throw new Error(`Expected expired Payment 1 to remain FAILED, got ${p1After.status}`);
+      if (dispatchCalls.filter(id => id === job.shortId).length !== 0) {
+        throw new Error(`Stale expired order triggered print dispatch for ${job.shortId}`);
       }
 
-      // Bonus check: 7. Multiple successful payments for the same job (Order 2 also captures later!)
+      // Bonus check: Order 2 captures after the retry; duplicate-payment controls must prevent a second print.
       axios.get = async (url) => {
         if (url.endsWith('/payments')) {
           return { data: [{ cf_payment_id: 'cf_dup_222', payment_status: 'SUCCESS', payment_group: 'upi', payment_method: { upi: {} } }] };
@@ -416,20 +445,20 @@ async function runBatch1Suite() {
         .send(dupBody);
       if (dupRes.status !== 200) throw new Error(`Duplicate capture webhook failed: ${dupRes.status}`);
 
-      // Print MUST NOT be dispatched twice!
-      if (dispatchCalls.filter(id => id === job.shortId).length !== 1) {
-        throw new Error(`DUPLICATE PRINT TRIGGERED! Dispatch count=${dispatchCalls.filter(id => id === job.shortId).length}`);
+      // Order 2 is the current valid attempt: it may dispatch exactly once.
+      const jobAfterCurrentPayment = await prisma.printJob.findUnique({ where: { id: job.id } });
+      const p2After = await prisma.payment.findUnique({ where: { id: p2.id } });
+      if (jobAfterCurrentPayment.status !== 'WAITING') {
+        throw new Error(`Expected current Order 2 to advance job to WAITING, got ${jobAfterCurrentPayment.status}`);
       }
-
-      // Discrepancy must be flagged in both Transaction and ReconciliationRecord
-      const dupTx = await prisma.transaction.findFirst({
-        where: { paymentId: p2.id, action: 'DUPLICATE_PAYMENT_FOR_JOB' }
-      });
-      const dupRec = await prisma.reconciliationRecord.findFirst({
-        where: { paymentId: p2.id, discrepancyType: 'DUPLICATE_PAYMENT_FOR_JOB', status: 'MANUAL_REVIEW_REQUIRED' }
-      });
-      if (!dupTx || !dupRec) {
-        throw new Error(`Expected DUPLICATE_PAYMENT_FOR_JOB audit + ReconciliationRecord, got tx=${!!dupTx}, rec=${!!dupRec}`);
+      if (jobAfterCurrentPayment.paymentId !== p2.id) {
+        throw new Error(`Expected job to remain linked to current Order 2 ${p2.id}`);
+      }
+      if (p2After.status !== 'SUCCESS') {
+        throw new Error(`Expected current Order 2 payment SUCCESS, got ${p2After.status}`);
+      }
+      if (dispatchCalls.filter(id => id === job.shortId).length !== 1) {
+        throw new Error(`Expected exactly one print dispatch from current Order 2; got ${dispatchCalls.filter(id => id === job.shortId).length}`);
       }
     });
 
@@ -585,7 +614,7 @@ async function runBatch1Suite() {
       });
       await prisma.printJob.update({
         where: { id: job.id },
-        data: { status: 'COMPLETED', paymentId: payment.id }
+        data: { status: 'FAILED', paymentId: payment.id }
       });
       const invoice = await generateInvoiceForJob(job.shortId);
 
@@ -711,8 +740,12 @@ async function runBatch1Suite() {
 
       // Also verify queueService crash recovery invokes refund.service directly rather than bypassing it
       const queueSrc = fs.readFileSync(path.resolve(__dirname, '../src/services/queueService.js'), 'utf8');
-      if (!queueSrc.includes("require('./refund.service')") || !queueSrc.includes('auto_recovery_')) {
-        throw new Error('Expected queueService crash recovery to route refunds via refund.service.createRefund with idempotency');
+      const paymentsSrc = fs.readFileSync(path.resolve(__dirname, '../src/modules/payments/payments.service.js'), 'utf8');
+      if (!queueSrc.includes("require('../modules/payments/payments.service')") ||
+          !queueSrc.includes('paymentsService.refundPayment(') ||
+          !queueSrc.includes('device_dispatch_blocked_') ||
+          !paymentsSrc.includes('refundService.createRefund(')) {
+        throw new Error('Expected blocked-dispatch recovery to call the unified refundPayment entrypoint, which delegates to refund.service.createRefund with an idempotency key');
       }
     });
   } finally {

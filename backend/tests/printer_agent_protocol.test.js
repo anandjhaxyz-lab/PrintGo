@@ -13,7 +13,8 @@ const {
 function createInventoryPrisma() {
   const tx = {
     printerDiscovery: {
-      upsert: jest.fn(async ({ create }) => ({ id: 'discovery-a', ...create }))
+      upsert: jest.fn(async ({ create }) => ({ id: 'discovery-a', ...create })),
+      updateMany: jest.fn().mockResolvedValue({ count: 0 })
     }
   };
   return { tx, $transaction: jest.fn(async (callback) => callback(tx)) };
@@ -61,6 +62,37 @@ describe('Printer Agent protocol — negotiation and machine isolation', () => {
       supportsMultiPrinter: true,
       maxPrinters: 10,
       journalSchemaVersion: 2
+    }));
+  });
+
+  test('echoes the validated connection ID in the hello acknowledgement and rejects malformed IDs', async () => {
+    const socket = { userType: 'printer', machineId: 'machine-a', emit: jest.fn() };
+    const result = await handlePrinterAgentHello({
+      socket,
+      prisma: { printerDevice: { findMany: jest.fn().mockResolvedValue([]) } },
+      logger: { error: jest.fn() },
+      payload: windowsHello({ connectionId: 'agent-connection_123' })
+    });
+
+    expect(result).toEqual(expect.objectContaining({ accepted: true, supportsMultiPrinter: true }));
+    expect(socket.agentProtocol.connectionId).toBe('agent-connection_123');
+    expect(socket.emit).toHaveBeenCalledWith('printer_agent_hello_ack', expect.objectContaining({
+      accepted: true,
+      connectionId: 'agent-connection_123'
+    }));
+
+    const malformedSocket = { userType: 'printer', machineId: 'machine-a', emit: jest.fn() };
+    const rejected = await handlePrinterAgentHello({
+      socket: malformedSocket,
+      prisma: { printerDevice: { findMany: jest.fn() } },
+      logger: { error: jest.fn() },
+      payload: windowsHello({ connectionId: 'invalid connection id' })
+    });
+    expect(rejected).toEqual(expect.objectContaining({ accepted: false, code: 'INVALID_CONNECTION_ID' }));
+    expect(malformedSocket.agentProtocol).toBeNull();
+    expect(malformedSocket.emit).toHaveBeenCalledWith('printer_agent_hello_ack', expect.objectContaining({
+      accepted: false,
+      code: 'INVALID_CONNECTION_ID'
     }));
   });
 

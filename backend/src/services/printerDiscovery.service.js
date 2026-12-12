@@ -13,33 +13,56 @@ const recordPrinterDiscoveryInventory = async (prisma, machineId, discoveredPrin
     throw new Error('A database transaction, authenticated Machine and normalized inventory are required.');
   }
 
-  return prisma.$transaction(async (tx) => Promise.all(discoveredPrinters.map((printer) => {
+  const normalizedInventory = discoveredPrinters.map((printer) => {
     const windowsPrinterName = String(printer.windowsPrinterName || '').trim();
     const queueNameKey = windowsPrinterName.toLowerCase();
     if (!windowsPrinterName || !queueNameKey) throw new Error('A discovered Windows queue must have a non-empty exact name.');
+    return { printer, windowsPrinterName, queueNameKey };
+  });
+  const currentQueueKeys = normalizedInventory.map(({ queueNameKey }) => queueNameKey);
 
-    const metadata = {
-      windowsPrinterName,
-      queueNameKey,
-      driverName: printer.driverName || null,
-      portName: printer.portName || null,
-      connectionType: printer.connectionType || 'Unknown',
-      printerStatus: toNullableString(printer.printerStatus),
-      detectedErrorState: toNullableString(printer.detectedErrorState),
-      workOffline: printer.workOffline ?? null,
-      shared: printer.shared ?? null,
-      network: printer.network ?? null,
-      isDefault: printer.isDefault === true,
-      lastSeenAt: now
-    };
+  return prisma.$transaction(async (tx) => {
+    const upserts = await Promise.all(normalizedInventory.map(({ printer, windowsPrinterName, queueNameKey }) => {
+      const metadata = {
+        windowsPrinterName,
+        queueNameKey,
+        driverName: printer.driverName || null,
+        portName: printer.portName || null,
+        connectionType: printer.connectionType || 'Unknown',
+        printerStatus: toNullableString(printer.printerStatus),
+        detectedErrorState: toNullableString(printer.detectedErrorState),
+        workOffline: printer.workOffline ?? null,
+        shared: printer.shared ?? null,
+        network: printer.network ?? null,
+        isDefault: printer.isDefault === true,
+        lastSeenAt: now
+      };
 
-    return tx.printerDiscovery.upsert({
-      where: { machineId_queueNameKey: { machineId, queueNameKey } },
-      create: { machineId, ...metadata, reviewStatus: 'DISCOVERED' },
-      // Preserve Admin review and approval link across later Agent reports.
-      update: metadata
-    });
-  })));
+      return tx.printerDiscovery.upsert({
+        where: { machineId_queueNameKey: { machineId, queueNameKey } },
+        create: { machineId, ...metadata, reviewStatus: 'DISCOVERED' },
+        // Preserve Admin review and approval link across later Agent reports.
+        update: metadata
+      });
+    }));
+
+    // A non-empty authenticated inventory is the only safe basis for marking
+    // absent queues stale. Empty reports may be transient/partial and must not
+    // hide every pending approval. Reappearing STALE queues become reviewable
+    // again; APPROVED rows and their PrinterDevice links are never changed.
+    if (currentQueueKeys.length > 0) {
+      await tx.printerDiscovery.updateMany({
+        where: { machineId, queueNameKey: { in: currentQueueKeys }, reviewStatus: 'STALE' },
+        data: { reviewStatus: 'DISCOVERED' }
+      });
+      await tx.printerDiscovery.updateMany({
+        where: { machineId, reviewStatus: 'DISCOVERED', queueNameKey: { notIn: currentQueueKeys } },
+        data: { reviewStatus: 'STALE' }
+      });
+    }
+
+    return upserts;
+  });
 };
 
 const listPrinterDiscoveries = async (user, query = {}, prisma) => {
