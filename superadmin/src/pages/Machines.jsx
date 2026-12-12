@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+﻿import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '../context/AuthContext';
 import { AlertCircle, CheckCircle2, MonitorSmartphone, Printer, RefreshCw } from 'lucide-react';
 
@@ -81,18 +81,18 @@ export default function Machines() {
         </p>
         {adminConsoleUrl ? (
           <a href={adminConsoleUrl} target="_blank" rel="noreferrer" style={{ display: 'inline-flex', marginTop: '12px', color: 'var(--accent)', fontWeight: 700, fontSize: '0.82rem' }}>
-            Open Admin Console → Printers
+            Open Admin Console â†’ Printers
           </a>
         ) : (
           <p style={{ margin: '10px 0 0', fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
-            Printer discovery approvals and per-printer QR management are performed in Admin Console → Printers.
+            Printer discovery approvals and per-printer QR management are performed in Admin Console â†’ Printers.
           </p>
         )}
       </section>
 
       {error && <div role="alert" style={{ background: 'rgba(239,68,68,0.1)', color: 'var(--danger)', padding: '10px 12px', borderRadius: '8px', marginBottom: '14px' }}>{error}</div>}
 
-      <div className="table-container">
+      <div className="table-container machine-table-container">
         {loading ? <p>Loading machine inventory...</p> : (
           <table>
             <thead>
@@ -124,7 +124,29 @@ export default function Machines() {
           </table>
         )}
       </div>
-      <p style={{ marginTop: '12px', color: 'var(--text-secondary)', fontSize: '0.72rem' }}>
+      <div className="mobile-machine-list" aria-label="Machine inventory">
+        {machines.map((machine) => {
+          const approvedCount = getApprovedPrinterCount(machine);
+          const agentOnline = machine.agentOnline === true;
+          return (
+            <article className="mobile-machine-card" key={machine.id}>
+              <div className="mobile-machine-card-heading">
+                <strong>{machine.name || 'Unnamed Machine'}</strong>
+                {badge(machine.status, machine.status === 'ACTIVE' ? 'success' : 'neutral')}
+              </div>
+              <dl className="mobile-machine-details">
+                <div><dt>Company</dt><dd>{machine.company?.name || 'Unassigned'}</dd></div>
+                <div><dt>Location</dt><dd>{machine.location || 'Location not set'}</dd></div>
+                <div><dt>Agent connection</dt><dd>{badge(agentOnline ? 'Agent online' : 'Agent offline / unknown', agentOnline ? 'success' : 'danger')}</dd></div>
+                <div><dt>Printer readiness</dt><dd>{badge(machine.isOnline === true ? 'Ready' : (machine.hardwareStatus || 'Not ready'), machine.isOnline === true ? 'success' : 'neutral')}{machine.statusMessage && <span className="mobile-machine-status-message">{machine.statusMessage}</span>}</dd></div>
+                <div><dt>Approved physical printers</dt><dd>{approvedCount}</dd></div>
+                <div><dt>Setup state</dt><dd>{approvedCount > 0 ? badge('Physical printer registered', 'success') : badge('No approved printer')}</dd></div>
+              </dl>
+            </article>
+          );
+        })}
+        {!loading && machines.length === 0 && <p className="mobile-machine-empty">No machines provisioned.</p>}
+      </div>      <p style={{ marginTop: '12px', color: 'var(--text-secondary)', fontSize: '0.72rem' }}>
         Machine Keys are never displayed in this inventory. The key is shown only once at provisioning.
       </p>
     </div>
