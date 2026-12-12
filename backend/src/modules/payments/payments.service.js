@@ -15,6 +15,39 @@ const { resolveCustomerDetails } = require('../../utils/customerContact');
 const { persistCustomerForJob } = require('../../utils/customerPersistence');
 
 /**
+ * Evaluates printer readiness for payment order creation.
+ * When a job is bound to a specific PrinterDevice, only that bound ACTIVE device
+ * on the job's machine is evaluated (never masked by sibling online devices or
+ * stale legacy PrinterStatus telemetry).
+ */
+const evaluateOrderPrinterReadiness = (job) => {
+  if (!job?.printerDeviceId) {
+    return computePrinterAvailability(job.machine, job.machine.printerStatuses?.[0] || null);
+  }
+
+  const boundDevice =
+    job.printerDevice ||
+    (Array.isArray(job.machine.printerDevices)
+      ? job.machine.printerDevices.find((device) => device && device.id === job.printerDeviceId)
+      : null);
+
+  if (
+    !boundDevice ||
+    (boundDevice.machineId && boundDevice.machineId !== job.machineId) ||
+    boundDevice.status !== 'ACTIVE'
+  ) {
+    return {
+      status: 'UNKNOWN',
+      isReady: false,
+      agentOnline: false,
+      statusMessage: 'Selected Printer Unavailable'
+    };
+  }
+
+  return computePrinterAvailability(job.machine, null, new Date(), [boundDevice]);
+};
+
+/**
  * Resolves the PrintJob associated with a Payment across retry attempts
  * even if PrintJob.paymentId was subsequently updated to a newer attempt.
  */
@@ -134,6 +167,7 @@ const createOrder = async (jobId, options = {}) => {
     include: {
       payment: true,
       customer: true,
+      printerDevice: true,
       machine: {
         include: {
           printerStatuses: {
@@ -166,7 +200,7 @@ const createOrder = async (jobId, options = {}) => {
     throw new AppError('Job is not assigned to a registered printer', 400);
   }
 
-  const availability = computePrinterAvailability(initialJob.machine, initialJob.machine.printerStatuses?.[0] || null);
+  const availability = evaluateOrderPrinterReadiness(initialJob);
   if (!availability.isReady || availability.status !== 'ONLINE') {
     logger.warn(`Rejected payment order creation for job ${initialJob.shortId}: Printer '${initialJob.machine.name}' is ${availability.status} (${availability.statusMessage})`);
     throw new AppError(

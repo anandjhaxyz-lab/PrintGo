@@ -307,6 +307,253 @@ describe('Batch A: Cashfree Order Idempotency, Concurrency & Recovery', () => {
   });
 
   // -------------------------------------------------------------------------
+  // TESTS A1.4 - A1.11: Multi-Printer Fleet & Device-Bound Readiness Guard
+  // -------------------------------------------------------------------------
+  const makeFleetDevice = (overrides = {}) => {
+    const now = new Date();
+    return {
+      id: 'dev-epson',
+      machineId: mockMachine.id,
+      displayName: 'EPSON L6460 Series',
+      windowsPrinterName: 'EPSON L6460 Series',
+      status: 'ACTIVE',
+      healthStatus: 'ONLINE',
+      lastTelemetryAt: now,
+      updatedAt: now,
+      sortOrder: 1,
+      ...overrides
+    };
+  };
+
+  test('A1.4: Mixed fleet (Epson & HP ONLINE, Canon OFFLINE) passes readiness for unscoped job', async () => {
+    const now = new Date();
+    const epson = makeFleetDevice({ id: 'dev-epson', displayName: 'Epson L6460', windowsPrinterName: 'EPSON L6460 Series', sortOrder: 1, lastTelemetryAt: now, updatedAt: now });
+    const hp = makeFleetDevice({ id: 'dev-hp', displayName: 'HP M1136', windowsPrinterName: 'HP LaserJet Professional M1136 MFP', sortOrder: 2, lastTelemetryAt: now, updatedAt: now });
+    const canon = makeFleetDevice({ id: 'dev-canon', displayName: 'Canon Generic Plus UFR II', windowsPrinterName: 'Canon Generic Plus UFR II', healthStatus: 'OFFLINE', sortOrder: 3, lastTelemetryAt: now, updatedAt: now });
+
+    prisma.printJob.findUnique.mockResolvedValue({
+      ...mockJob,
+      printerDeviceId: null,
+      printerDevice: null,
+      machine: {
+        ...mockMachine,
+        lastOnline: now,
+        printerStatuses: [],
+        printerDevices: [epson, hp, canon]
+      }
+    });
+    prisma.payment.findFirst.mockResolvedValue({ id: 'already-successful' });
+
+    await expect(paymentsService.createOrder('JOB123')).rejects.toThrow(
+      'A successful payment already exists for this job'
+    );
+    expect(prisma.payment.findFirst).toHaveBeenCalled();
+  });
+
+  test('A1.5: Device-bound job targeting OFFLINE Canon fails closed even when Epson and HP are ONLINE', async () => {
+    const now = new Date();
+    const epson = makeFleetDevice({ id: 'dev-epson', displayName: 'Epson L6460', sortOrder: 1, lastTelemetryAt: now, updatedAt: now });
+    const hp = makeFleetDevice({ id: 'dev-hp', displayName: 'HP M1136', sortOrder: 2, lastTelemetryAt: now, updatedAt: now });
+    const canon = makeFleetDevice({ id: 'dev-canon', displayName: 'Canon Generic Plus UFR II', windowsPrinterName: 'Canon Generic Plus UFR II', healthStatus: 'OFFLINE', sortOrder: 3, lastTelemetryAt: now, updatedAt: now });
+
+    prisma.printJob.findUnique.mockResolvedValue({
+      ...mockJob,
+      printerDeviceId: canon.id,
+      printerDevice: canon,
+      machine: {
+        ...mockMachine,
+        lastOnline: now,
+        printerStatuses: [{ isOnline: true, paperStatus: 'OK', jamStatus: false, timestamp: now }],
+        printerDevices: [epson, hp, canon]
+      }
+    });
+
+    await expect(paymentsService.createOrder('JOB123')).rejects.toMatchObject({
+      statusCode: 409
+    });
+    expect(prisma.payment.findFirst).not.toHaveBeenCalled();
+    expect(prisma.payment.create).not.toHaveBeenCalled();
+  });
+
+  test('A1.6: Device-bound job targeting ONLINE Epson L6460 passes readiness when Canon is OFFLINE', async () => {
+    const now = new Date();
+    const epson = makeFleetDevice({ id: 'dev-epson', displayName: 'Epson L6460', sortOrder: 1, lastTelemetryAt: now, updatedAt: now });
+    const canon = makeFleetDevice({ id: 'dev-canon', displayName: 'Canon Generic Plus UFR II', healthStatus: 'OFFLINE', sortOrder: 2, lastTelemetryAt: now, updatedAt: now });
+
+    prisma.printJob.findUnique.mockResolvedValue({
+      ...mockJob,
+      printerDeviceId: epson.id,
+      printerDevice: epson,
+      machine: {
+        ...mockMachine,
+        lastOnline: now,
+        printerStatuses: [{ isOnline: false, paperStatus: 'UNKNOWN', jamStatus: false, timestamp: new Date(now.getTime() - 10 * 60 * 1000) }],
+        printerDevices: [epson, canon]
+      }
+    });
+    prisma.payment.findFirst.mockResolvedValue({ id: 'already-successful' });
+
+    await expect(paymentsService.createOrder('JOB123')).rejects.toThrow(
+      'A successful payment already exists for this job'
+    );
+    expect(prisma.printJob.findUnique).toHaveBeenCalledWith(expect.objectContaining({
+      include: expect.objectContaining({
+        printerDevice: true
+      })
+    }));
+    expect(prisma.payment.findFirst).toHaveBeenCalled();
+  });
+
+  test('A1.7: All active printers offline (Epson, HP, Canon OFFLINE) fails closed with 409', async () => {
+    const now = new Date();
+    const epson = makeFleetDevice({ id: 'dev-epson', displayName: 'Epson L6460', healthStatus: 'OFFLINE', sortOrder: 1, lastTelemetryAt: now, updatedAt: now });
+    const hp = makeFleetDevice({ id: 'dev-hp', displayName: 'HP M1136', healthStatus: 'OFFLINE', sortOrder: 2, lastTelemetryAt: now, updatedAt: now });
+    const canon = makeFleetDevice({ id: 'dev-canon', displayName: 'Canon Generic Plus UFR II', healthStatus: 'ERROR', sortOrder: 3, lastTelemetryAt: now, updatedAt: now });
+
+    prisma.printJob.findUnique.mockResolvedValue({
+      ...mockJob,
+      printerDeviceId: null,
+      printerDevice: null,
+      machine: {
+        ...mockMachine,
+        lastOnline: now,
+        printerStatuses: [],
+        printerDevices: [epson, hp, canon]
+      }
+    });
+
+    await expect(paymentsService.createOrder('JOB123')).rejects.toMatchObject({
+      statusCode: 409
+    });
+    expect(prisma.payment.findFirst).not.toHaveBeenCalled();
+    expect(prisma.payment.create).not.toHaveBeenCalled();
+  });
+
+  test('A1.8: Device-bound job targeting DISABLED Canon fails closed even when Epson is ONLINE', async () => {
+    const now = new Date();
+    const epson = makeFleetDevice({ id: 'dev-epson', displayName: 'Epson L6460', status: 'ACTIVE', healthStatus: 'ONLINE', lastTelemetryAt: now, updatedAt: now });
+    const disabledCanon = makeFleetDevice({ id: 'dev-canon', displayName: 'Canon Generic Plus UFR II', status: 'DISABLED', healthStatus: 'ONLINE', lastTelemetryAt: now, updatedAt: now });
+
+    prisma.printJob.findUnique.mockResolvedValue({
+      ...mockJob,
+      printerDeviceId: disabledCanon.id,
+      printerDevice: disabledCanon,
+      machine: {
+        ...mockMachine,
+        lastOnline: now,
+        printerStatuses: [{ isOnline: true, paperStatus: 'OK', jamStatus: false, timestamp: now }],
+        printerDevices: [epson]
+      }
+    });
+
+    await expect(paymentsService.createOrder('JOB123')).rejects.toMatchObject({
+      statusCode: 409,
+      message: expect.stringContaining('Selected Printer Unavailable')
+    });
+    expect(prisma.payment.findFirst).not.toHaveBeenCalled();
+  });
+
+  test('A1.9: Inactive child devices are ignored: inactive-only fails closed; mixed DISABLED + ACTIVE ONLINE HP passes', async () => {
+    const now = new Date();
+    const disabledCanon = makeFleetDevice({ id: 'dev-canon', displayName: 'Canon Generic Plus UFR II', status: 'DISABLED', healthStatus: 'ONLINE', lastTelemetryAt: now, updatedAt: now });
+    const maintenanceEpson = makeFleetDevice({ id: 'dev-epson', displayName: 'Epson L6460', status: 'MAINTENANCE', healthStatus: 'ONLINE', lastTelemetryAt: now, updatedAt: now });
+    const activeHp = makeFleetDevice({ id: 'dev-hp', displayName: 'HP M1136', status: 'ACTIVE', healthStatus: 'ONLINE', lastTelemetryAt: now, updatedAt: now });
+
+    // Inactive-only child devices with no fresh legacy status must fail closed.
+    prisma.printJob.findUnique.mockResolvedValueOnce({
+      ...mockJob,
+      printerDeviceId: null,
+      printerDevice: null,
+      machine: {
+        ...mockMachine,
+        lastOnline: now,
+        printerStatuses: [],
+        printerDevices: [disabledCanon, maintenanceEpson]
+      }
+    });
+
+    await expect(paymentsService.createOrder('JOB123')).rejects.toMatchObject({
+      statusCode: 409
+    });
+    expect(prisma.payment.findFirst).not.toHaveBeenCalled();
+
+    // Mixed DISABLED + ACTIVE ONLINE child device must pass readiness.
+    prisma.printJob.findUnique.mockResolvedValueOnce({
+      ...mockJob,
+      printerDeviceId: null,
+      printerDevice: null,
+      machine: {
+        ...mockMachine,
+        lastOnline: now,
+        printerStatuses: [],
+        printerDevices: [disabledCanon, activeHp]
+      }
+    });
+    prisma.payment.findFirst.mockResolvedValueOnce({ id: 'already-successful' });
+
+    await expect(paymentsService.createOrder('JOB123')).rejects.toThrow(
+      'A successful payment already exists for this job'
+    );
+    expect(prisma.payment.findFirst).toHaveBeenCalledTimes(1);
+  });
+
+  test('A1.10: Device-bound job with cross-machine printerDevice mismatch fails closed', async () => {
+    const now = new Date();
+    const foreignDevice = makeFleetDevice({
+      id: 'dev-foreign',
+      machineId: 'other-machine-999',
+      displayName: 'Foreign Epson',
+      status: 'ACTIVE',
+      healthStatus: 'ONLINE',
+      lastTelemetryAt: now,
+      updatedAt: now
+    });
+
+    prisma.printJob.findUnique.mockResolvedValue({
+      ...mockJob,
+      printerDeviceId: foreignDevice.id,
+      printerDevice: foreignDevice,
+      machine: {
+        ...mockMachine,
+        lastOnline: now,
+        printerStatuses: [{ isOnline: true, paperStatus: 'OK', jamStatus: false, timestamp: now }],
+        printerDevices: [makeFleetDevice({ id: 'dev-epson', lastTelemetryAt: now, updatedAt: now })]
+      }
+    });
+
+    await expect(paymentsService.createOrder('JOB123')).rejects.toMatchObject({
+      statusCode: 409,
+      message: expect.stringContaining('Selected Printer Unavailable')
+    });
+    expect(prisma.payment.findFirst).not.toHaveBeenCalled();
+  });
+
+  test('A1.11: Empty child devices with stale legacy telemetry fails closed with 409', async () => {
+    const now = new Date();
+    prisma.printJob.findUnique.mockResolvedValue({
+      ...mockJob,
+      printerDeviceId: null,
+      printerDevice: null,
+      machine: {
+        ...mockMachine,
+        lastOnline: now,
+        printerStatuses: [{
+          isOnline: true,
+          paperStatus: 'OK',
+          jamStatus: false,
+          timestamp: new Date(now.getTime() - 10 * 60 * 1000)
+        }],
+        printerDevices: []
+      }
+    });
+
+    await expect(paymentsService.createOrder('JOB123')).rejects.toMatchObject({
+      statusCode: 409
+    });
+    expect(prisma.payment.findFirst).not.toHaveBeenCalled();
+  });
+
+  // -------------------------------------------------------------------------
   // TEST A2.1: Stale Order Expired at Gateway -> Mints Fresh Attempt
   // -------------------------------------------------------------------------
   test('A2.1: Stale order (>15m) confirmed EXPIRED at gateway marks old FAILED and creates new attempt', async () => {
