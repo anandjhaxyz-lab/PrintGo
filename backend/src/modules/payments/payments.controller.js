@@ -95,6 +95,22 @@ const createCashfreeOrder = async (req, res, next) => {
       return res.status(accessErr.status).json({ success: false, error: accessErr.error });
     }
 
+    // Test jobs are restricted to authenticated SUPERADMINs and the exact
+    // staging Cashfree Sandbox configuration; never allow customer/session use.
+    if (job?.isTest === true) {
+      const sandboxOnly = process.env.APP_ENV === 'staging' &&
+        process.env.RENDER === 'true' &&
+        process.env.RENDER_SERVICE_ID === 'srv-dbqpapon74is73csbc80' &&
+        process.env.RENDER_SERVICE_NAME === 'printgo-backend-staging' &&
+        process.env.RENDER_GIT_BRANCH === 'release/phase4-qr-flow-2026-12-08' &&
+        process.env.CASHFREE_ENV === 'sandbox' &&
+        process.env.CASHFREE_SANDBOX_TESTING_ENABLED === 'true' &&
+        process.env.STAGING_CASHFREE_TEST_JOB_ENABLED === 'true';
+      if (req.user?.role !== 'SUPERADMIN' || !sandboxOnly || req.session || sessionId) {
+        return res.status(403).json({ success: false, error: 'Test jobs are restricted to SUPERADMIN on the approved staging Cashfree Sandbox service.' });
+      }
+    }
+
     const orderDetails = await paymentsService.createOrder(id, {
       sessionId,
       returnUrl,
@@ -144,6 +160,21 @@ const verifyPayment = async (req, res, next) => {
     const accessErr = checkJobAccess(req, job);
     if (accessErr) {
       return res.status(accessErr.status).json({ success: false, error: accessErr.error });
+    }
+
+    // Test-job polling is restricted to the same isolated SUPERADMIN Sandbox context.
+    if (job?.isTest === true) {
+      const sandboxOnly = process.env.APP_ENV === 'staging' &&
+        process.env.RENDER === 'true' &&
+        process.env.RENDER_SERVICE_ID === 'srv-dbqpapon74is73csbc80' &&
+        process.env.RENDER_SERVICE_NAME === 'printgo-backend-staging' &&
+        process.env.RENDER_GIT_BRANCH === 'release/phase4-qr-flow-2026-12-08' &&
+        process.env.CASHFREE_ENV === 'sandbox' &&
+        process.env.CASHFREE_SANDBOX_TESTING_ENABLED === 'true' &&
+        process.env.STAGING_CASHFREE_TEST_JOB_ENABLED === 'true';
+      if (req.user?.role !== 'SUPERADMIN' || !sandboxOnly || req.session || req.body?.sessionId) {
+        return res.status(403).json({ success: false, error: 'Test-job verification is restricted to SUPERADMIN on the approved staging Cashfree Sandbox service.' });
+      }
     }
 
     // If a specific orderId was passed that hasn't been verified yet, verify it even if job moved past PENDING_PAYMENT

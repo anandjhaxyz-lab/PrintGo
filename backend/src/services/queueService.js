@@ -206,6 +206,14 @@ const processJob = async (shortId) => {
     });
     if (!dbJob) return;
 
+    // Test jobs may exercise payment/order flows, but must never enter the
+    // physical print pipeline. Enforce this at the worker boundary so webhook,
+    // polling, admin retry, recovery and direct queue callers all fail closed.
+    if (dbJob.isTest === true) {
+      console.warn(`Test job ${shortId}: physical print dispatch is prohibited; skipping queue worker.`);
+      return;
+    }
+
     // Device-bound jobs are dispatched only after the explicit feature gate and
     // a fresh DB check of Machine ownership, approval evidence and exact queue.
     // Legacy Machine-QR jobs (printerDeviceId=null) retain the original route.
