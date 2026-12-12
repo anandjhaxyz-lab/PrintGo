@@ -94,9 +94,9 @@ export const PrinterQrPreviewModal = ({
 
   const urlValidation = validateQrTargetUrl(qr.targetUrl);
   const targetUrl = urlValidation.url;
-  const printerName = machine?.name || 'Main Shop Printer';
-  const printerModel = machine?.printerModel || 'EPSON L6460 Series';
-  const label = qr.label || 'Front Desk Counter';
+  const printerName = machine?.name || 'Machine name not set';
+  const printerModel = machine?.printerModel || 'Model not reported';
+  const label = qr.label || 'Placement not set';
 
   const handleCopyUrl = async () => {
     if (!urlValidation.isValid || !targetUrl) return;
@@ -119,7 +119,8 @@ export const PrinterQrPreviewModal = ({
       const a = document.createElement('a');
       a.href = pngUrl;
       const safeName = printerName.replace(/[^a-zA-Z0-9_-]/g, '_');
-      a.download = `S3K_QR_${safeName}_${qr.publicCode}.png`;
+      const clientPrefix = (machine?.company?.name || 'Machine').trim().replace(/[^a-zA-Z0-9_-]/g, '_') || 'Machine';
+      a.download = `${clientPrefix}_Machine_QR_${safeName}_${qr.publicCode}.png`;
       a.click();
     }
   };
@@ -134,7 +135,8 @@ export const PrinterQrPreviewModal = ({
       const a = document.createElement('a');
       a.href = url;
       const safeName = printerName.replace(/[^a-zA-Z0-9_-]/g, '_');
-      a.download = `S3K_QR_${safeName}_${qr.publicCode}.svg`;
+      const clientPrefix = (machine?.company?.name || 'Machine').trim().replace(/[^a-zA-Z0-9_-]/g, '_') || 'Machine';
+      a.download = `${clientPrefix}_Machine_QR_${safeName}_${qr.publicCode}.svg`;
       a.click();
       URL.revokeObjectURL(url);
     }
@@ -177,10 +179,10 @@ export const PrinterQrPreviewModal = ({
             </div>
             <div>
               <h3 style={{ margin: 0, fontSize: '1.125rem', fontWeight: 700, color: '#0f172a' }}>
-                Dedicated Printer QR Code
+                Legacy Machine QR Code
               </h3>
               <span style={{ fontSize: '0.75rem', color: '#64748b' }}>
-                Permanent Physical Counter Identity
+                Windows Machine Identity - Legacy Flow
               </span>
             </div>
           </div>
@@ -216,9 +218,9 @@ export const PrinterQrPreviewModal = ({
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: 600, marginBottom: '2px' }}>
             <ShieldCheck size={16} color="#16a34a" />
-            <span>Permanent Physical Identifier</span>
+            <span>Legacy Machine Identifier</span>
           </div>
-          This dedicated QR permanently identifies <strong>{printerName}</strong> ({label}). Scanning this code from any phone generates a fresh, isolated 60-minute customer session. The physical QR code never expires.
+          This legacy Machine QR identifies <strong>{printerName}</strong> ({label}). It is separate from the per-printer QR used for multi-printer routing. Scanning this code from any phone generates a fresh, isolated 60-minute customer session.
         </div>
 
         {/* Configuration Error Alert Banner (Fails Closed if URL Invalid or Missing) */}
@@ -538,9 +540,9 @@ export const PrintableCounterFlyer = ({ qr, machine, onClose }) => {
 
   const urlValidation = validateQrTargetUrl(qr.targetUrl);
   const targetUrl = urlValidation.url;
-  const printerName = machine?.name || 'Main Shop Printer';
-  const printerModel = machine?.printerModel || 'EPSON L6460 Series';
-  const label = qr.label || 'Front Desk Counter';
+  const printerName = machine?.name || 'Machine name not set';
+  const printerModel = machine?.printerModel || 'Model not reported';
+  const label = qr.label || 'Placement not set';
 
   const handlePrint = () => {
     if (!urlValidation.isValid) return;
@@ -763,7 +765,7 @@ export const PrintableCounterFlyer = ({ qr, machine, onClose }) => {
 
           {/* Neutral Footer */}
           <div className="flyer-footer" style={{ marginTop: '1rem', borderTop: '1px solid #e2e8f0', paddingTop: '0.75rem', fontSize: '0.6875rem', color: '#94a3b8' }}>
-            Self-Service Printing Kiosk • Printer Model: {printerModel}
+            Legacy Machine QR • Reported printer model: {printerModel}
           </div>
         </div>
       </div>
@@ -781,7 +783,7 @@ export const PrinterQrGenerateModal = ({
   isSubmitting,
   errorMsg
 }) => {
-  const [label, setLabel] = useState('Front Desk Counter');
+  const [label, setLabel] = useState('');
 
   if (!machine) return null;
 
@@ -821,10 +823,10 @@ export const PrinterQrGenerateModal = ({
           </div>
           <div>
             <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: 700, color: '#0f172a' }}>
-              Generate Permanent Dedicated QR
+              Generate Legacy Machine QR
             </h3>
             <span style={{ fontSize: '0.75rem', color: '#64748b' }}>
-              {machine.name} ({machine.printerModel || 'EPSON L6460 Series'})
+              {machine.name || 'Machine name not set'} ({machine.printerModel || 'Model not reported'})
             </span>
           </div>
         </div>
@@ -846,7 +848,7 @@ export const PrinterQrGenerateModal = ({
         )}
 
         <p style={{ fontSize: '0.8125rem', color: '#475569', lineHeight: 1.5, marginBottom: '1rem' }}>
-          This will generate a permanent physical QR code bound to this printer. Customers scanning this QR from their smartphones will be seamlessly connected to a fresh upload session.
+          This creates the legacy Machine-level QR. It is not a per-printer QR. For multi-printer routing, generate a dedicated QR from the approved Physical Printer Registry entry.
         </p>
 
         <form onSubmit={handleSubmit}>
@@ -860,7 +862,7 @@ export const PrinterQrGenerateModal = ({
               onChange={(e) => setLabel(e.target.value)}
               className="admin-input"
               style={{ width: '100%' }}
-              placeholder="e.g. Front Desk Counter, Entrance Kiosk"
+              placeholder="e.g. Counter 1, Reception Printer"
               required
             />
           </div>
@@ -910,7 +912,7 @@ export const PrinterQrRotateModal = ({
   errorMsg
 }) => {
   const [reason, setReason] = useState('');
-  const [newLabel, setNewLabel] = useState(qr?.label || 'Front Desk Counter');
+  const [newLabel, setNewLabel] = useState(qr?.label || '');
 
   if (!qr) return null;
 
@@ -1394,7 +1396,7 @@ export const PrinterQrLedgerModal = ({
                         {record.status}
                       </span>
                       <span style={{ fontWeight: 600, color: '#1e293b' }}>
-                        {record.label || 'Front Desk Counter'}
+                        {record.label || 'Placement not set'}
                       </span>
                     </div>
                     <span style={{ fontFamily: 'monospace', color: '#94a3b8', fontSize: '0.6875rem' }}>

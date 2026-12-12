@@ -59,7 +59,7 @@ const PrinterDeviceHealthStatus = ({ device, liveStatus, nowMs }) => {
 export const PrinterFleetApprovalPanel = ({ currentUser, printerDeviceStatuses = {}, refreshKey = 0, onDevicesLoaded }) => {
   const [discoveries, setDiscoveries] = useState([]);
   const [devices, setDevices] = useState([]);
-  const [showPendingDiscoveries, setShowPendingDiscoveries] = useState(false);
+  const [showPendingDiscoveries, setShowPendingDiscoveries] = useState(null);
   const [showDisabledDevices, setShowDisabledDevices] = useState(false);
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState(null);
@@ -84,6 +84,8 @@ export const PrinterFleetApprovalPanel = ({ currentUser, printerDeviceStatuses =
   const visibleDevices = showDisabledDevices
     ? devices
     : devices.filter((device) => device?.status !== 'DISABLED');
+
+  const pendingDiscoveriesExpanded = showPendingDiscoveries ?? discoveries.length > 0;
 
   const loadFleet = useCallback(async (options = {}) => {
     const force = options?.force === true;
@@ -357,9 +359,9 @@ export const PrinterFleetApprovalPanel = ({ currentUser, printerDeviceStatuses =
             <Printer size={20} color="#1d4ed8" />
           </div>
           <div>
-            <h3 style={{ margin: 0, fontSize: '0.95rem', color: '#0f172a' }}>Multi-Printer Fleet</h3>
+            <h3 style={{ margin: 0, fontSize: '0.95rem', color: '#0f172a' }}>Physical Printer Registry</h3>
             <p style={{ margin: '3px 0 0', fontSize: '0.75rem', color: '#64748b' }}>
-              Review discovered Windows queues, approve each physical device, and issue its permanent customer QR.
+              A Machine is the Windows PC running the Agent. Each physical Windows printer queue must be approved separately before its own permanent QR can be issued.
             </p>
           </div>
         </div>
@@ -388,9 +390,9 @@ export const PrinterFleetApprovalPanel = ({ currentUser, printerDeviceStatuses =
       <div style={{ marginTop: '1.1rem' }}>
         <button
           type="button"
-          aria-expanded={showPendingDiscoveries}
+          aria-expanded={pendingDiscoveriesExpanded}
           aria-controls="pending-windows-queue-list"
-          onClick={() => setShowPendingDiscoveries((expanded) => !expanded)}
+          onClick={() => setShowPendingDiscoveries(!pendingDiscoveriesExpanded)}
           style={{
             width: '100%',
             display: 'flex',
@@ -412,11 +414,11 @@ export const PrinterFleetApprovalPanel = ({ currentUser, printerDeviceStatuses =
             </span>
           </span>
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', color: '#475569', fontSize: '0.72rem', fontWeight: 600, whiteSpace: 'nowrap' }}>
-            {showPendingDiscoveries ? 'Hide list' : 'Show list'}
-            <ChevronDown size={15} style={{ transform: showPendingDiscoveries ? 'rotate(180deg)' : 'rotate(0deg)', transition: 'transform 150ms ease' }} />
+            {pendingDiscoveriesExpanded ? 'Hide list' : 'Show list'}
+            <ChevronDown size={15} style={{ transform: pendingDiscoveriesExpanded ? 'rotate(180deg)' : 'rotate(0deg)', transition: 'transform 150ms ease' }} />
           </span>
         </button>
-        {showPendingDiscoveries && (
+        {pendingDiscoveriesExpanded && (
           <div id="pending-windows-queue-list" style={{ marginTop: '0.45rem' }}>
             {loading && discoveries.length === 0 ? (
               <p style={{ color: '#64748b', fontSize: '0.8rem' }}>Loading Agent discovery inventory…</p>

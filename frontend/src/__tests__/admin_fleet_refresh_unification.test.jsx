@@ -158,7 +158,7 @@ describe('Multi-Printer Fleet Refresh Unification', () => {
       </MemoryRouter>
     );
 
-    await screen.findByText('S3K Hyderabad Production', {}, { timeout: 5000 });
+    await screen.findAllByText('S3K Hyderabad Production', {}, { timeout: 5000 });
     await screen.findByText('Epson L6460', {}, { timeout: 5000 });
     await waitFor(() => {
       expect(countCalls('/api/admin/companies')).toBeGreaterThanOrEqual(1);
@@ -187,7 +187,7 @@ describe('Multi-Printer Fleet Refresh Unification', () => {
       </MemoryRouter>
     );
 
-    await screen.findByText('S3K Hyderabad Production', {}, { timeout: 5000 });
+    await screen.findAllByText('S3K Hyderabad Production', {}, { timeout: 5000 });
     await screen.findByText('Epson L6460', {}, { timeout: 5000 });
     await waitFor(() => {
       expect(countCalls('/api/admin/companies')).toBeGreaterThanOrEqual(1);
@@ -297,7 +297,7 @@ describe('Multi-Printer Fleet Refresh Unification', () => {
       </MemoryRouter>
     );
 
-    await screen.findByText('S3K Hyderabad Production', {}, { timeout: 5000 });
+    await screen.findAllByText('S3K Hyderabad Production', {}, { timeout: 5000 });
     await screen.findByText('Epson L6460', {}, { timeout: 5000 });
     await waitFor(() => {
       expect(countCalls('/api/admin/companies')).toBeGreaterThanOrEqual(1);
@@ -478,7 +478,8 @@ describe('Multi-Printer Fleet Refresh Unification', () => {
     vi.spyOn(window, 'confirm').mockReturnValue(true);
 
     // Expand discoveries & trigger slow manual refresh
-    fireEvent.click(screen.getByRole('button', { name: /Pending Windows queue approvals/i }));
+    const pendingQueueToggle = screen.getByRole('button', { name: /Pending Windows queue approvals/i });
+    if (pendingQueueToggle.getAttribute('aria-expanded') !== 'true') fireEvent.click(pendingQueueToggle);
     fireEvent.click(screen.getByRole('button', { name: /Refresh Devices/i }));
 
     // Approve runs while slowRefresh is still in flight; approval triggers loadFleet({ force: true })
