@@ -50,7 +50,8 @@ function makeApprovalFixture(overrides = {}) {
 describe('Printer discovery persistence and approval', () => {
   test('persists exact queue names under a case-insensitive Machine-scoped key', async () => {
     const upsert = jest.fn(async ({ create }) => ({ id: 'discovery-a', ...create }));
-    const tx = { printerDiscovery: { upsert } };
+    const updateMany = jest.fn().mockResolvedValue({ count: 0 });
+    const tx = { printerDiscovery: { upsert, updateMany } };
     const prisma = { $transaction: jest.fn(async (callback) => callback(tx)) };
 
     await recordPrinterDiscoveryInventory(prisma, 'machine-a', [{
@@ -78,6 +79,46 @@ describe('Printer discovery persistence and approval', () => {
     }));
     expect(upsert.mock.calls[0][0].update).not.toHaveProperty('reviewStatus');
     expect(upsert.mock.calls[0][0].update).not.toHaveProperty('approvedPrinterDeviceId');
+    expect(updateMany).toHaveBeenNthCalledWith(1, {
+      where: { machineId: 'machine-a', queueNameKey: { in: ['epson l6460'] }, reviewStatus: 'STALE' },
+      data: { reviewStatus: 'DISCOVERED' }
+    });
+    expect(updateMany).toHaveBeenNthCalledWith(2, {
+      where: { machineId: 'machine-a', reviewStatus: 'DISCOVERED', queueNameKey: { notIn: ['epson l6460'] } },
+      data: { reviewStatus: 'STALE' }
+    });
+  });
+
+  test('makes a previously stale queue reviewable again when it reappears', async () => {
+    const upsert = jest.fn().mockResolvedValue({ id: 'discovery-stale', reviewStatus: 'STALE' });
+    const updateMany = jest.fn().mockResolvedValue({ count: 1 });
+    const tx = { printerDiscovery: { upsert, updateMany } };
+    const prisma = { $transaction: jest.fn(async (callback) => callback(tx)) };
+
+    await recordPrinterDiscoveryInventory(prisma, 'machine-a', [{ windowsPrinterName: 'Canon LBP2900' }]);
+
+    expect(upsert).toHaveBeenCalledWith(expect.objectContaining({
+      where: { machineId_queueNameKey: { machineId: 'machine-a', queueNameKey: 'canon lbp2900' } },
+      update: expect.not.objectContaining({ reviewStatus: expect.anything() })
+    }));
+    expect(updateMany).toHaveBeenNthCalledWith(1, {
+      where: { machineId: 'machine-a', queueNameKey: { in: ['canon lbp2900'] }, reviewStatus: 'STALE' },
+      data: { reviewStatus: 'DISCOVERED' }
+    });
+    expect(updateMany).toHaveBeenNthCalledWith(2, {
+      where: { machineId: 'machine-a', reviewStatus: 'DISCOVERED', queueNameKey: { notIn: ['canon lbp2900'] } },
+      data: { reviewStatus: 'STALE' }
+    });
+  });
+
+  test('does not mark pending queues stale on an empty inventory report', async () => {
+    const updateMany = jest.fn();
+    const tx = { printerDiscovery: { upsert: jest.fn(), updateMany } };
+    const prisma = { $transaction: jest.fn(async (callback) => callback(tx)) };
+
+    await recordPrinterDiscoveryInventory(prisma, 'machine-a', []);
+
+    expect(updateMany).not.toHaveBeenCalled();
   });
 
   test('lists ACTIVE and DISABLED registered printers with only unexpired dispatch leases', async () => {
