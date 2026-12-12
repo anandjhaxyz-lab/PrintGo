@@ -107,7 +107,7 @@ const createCashfreeTestJob = async (req, res, next) => {
         mimetype: 'application/pdf', size: 0, pages: 1
       }});
       return tx.printJob.create({ data: {
-        shortId, status: 'PENDING_PAYMENT', cost: 1.00,
+        shortId, status: 'PENDING_PAYMENT', cost: 2.00,
         machineId: machine.id, printerDeviceId: device.id,
         printerWindowsQueueName: device.windowsPrinterName,
         documentId: document.id, paymentMode: 'CASHFREE_ONLINE',
