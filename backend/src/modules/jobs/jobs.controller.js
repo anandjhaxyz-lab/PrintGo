@@ -71,6 +71,56 @@ const createJob = async (req, res, next) => {
   }
 };
 
+
+// Dedicated, fail-closed staging Cashfree test job creation.
+const createCashfreeTestJob = async (req, res, next) => {
+  try {
+    const AppError = require('../../utils/AppError');
+    const prisma = require('../../utils/prisma');
+    const crypto = require('crypto');
+    const expected = {
+      APP_ENV: 'staging', RENDER: 'true',
+      RENDER_SERVICE_ID: 'srv-dbqpapon74is73csbc80',
+      RENDER_SERVICE_NAME: 'printgo-backend-staging',
+      RENDER_GIT_BRANCH: 'release/phase4-qr-flow-2026-12-08',
+      CASHFREE_ENV: 'sandbox', CASHFREE_SANDBOX_TESTING_ENABLED: 'true',
+      STAGING_CASHFREE_TEST_JOB_ENABLED: 'true'
+    };
+    for (const [key, value] of Object.entries(expected)) {
+      if (process.env[key] !== value) throw new AppError('Staging Cashfree test-job facility is disabled or misconfigured.', 403);
+    }
+    if (req.user?.role !== 'SUPERADMIN' || !req.user?.id) throw new AppError('SUPERADMIN access required.', 403);
+    const body = req.body;
+    if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).sort().join(',') !== 'machineId,printerDeviceId') {
+      throw new AppError('Request must contain only machineId and printerDeviceId.', 400);
+    }
+    if (typeof body.machineId !== 'string' || typeof body.printerDeviceId !== 'string') throw new AppError('Valid machineId and printerDeviceId are required.', 400);
+    const machine = await prisma.machine.findUnique({ where: { id: body.machineId } });
+    const device = await prisma.printerDevice.findUnique({ where: { id: body.printerDeviceId } });
+    if (!machine || machine.status !== 'ACTIVE' || !device || device.machineId !== machine.id || device.status !== 'ACTIVE' || !device.approvedAt || !device.windowsPrinterName?.trim()) {
+      throw new AppError('Selected staging machine/printer is not approved and active.', 409);
+    }
+    const shortId = crypto.randomBytes(4).toString('hex');
+    const job = await prisma.$transaction(async tx => {
+      const document = await tx.document.create({ data: {
+        originalName: 'CASHFREE_SANDBOX_TEST_ONLY.pdf', filename: `test-only-${shortId}.pdf`,
+        mimetype: 'application/pdf', size: 0, pages: 1
+      }});
+      return tx.printJob.create({ data: {
+        shortId, status: 'PENDING_PAYMENT', cost: 1.00,
+        machineId: machine.id, printerDeviceId: device.id,
+        printerWindowsQueueName: device.windowsPrinterName,
+        documentId: document.id, paymentMode: 'CASHFREE_ONLINE',
+        color: 'bw', duplex: 'single', copies: 1, pagesToPrint: 1,
+        pageRangeType: 'all', paperSize: 'A4', paperType: 'plain',
+        pricingSnapshot: JSON.stringify({ isTest: true, purpose: 'CASHFREE_SANDBOX_ORDER_ONLY', createdBy: req.user.id }),
+        isTest: true
+      }, include: { document: true, machine: true, printerDevice: true }});
+    });
+    logger?.warn?.(`[CASHFREE_TEST_JOB] Created isolated test job ${shortId}; physical dispatch is prohibited.`);
+    return res.status(201).json({ success: true, job });
+  } catch (error) { next(error); }
+};
 const updateJobStatus = async (req, res, next) => {
   try {
     const { status, reason, evidence, physicalConfirmation, physicalVerificationConfirmed, spoolerEmptyOnly } = req.body;
@@ -246,6 +296,7 @@ module.exports = {
   getAllJobs,
   getJob,
   createJob,
+  createCashfreeTestJob,
   updateJobStatus,
   resolveAmbiguity,
   exportJobsCsv

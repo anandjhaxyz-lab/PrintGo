@@ -12,6 +12,7 @@ router.get('/export/csv', protect, restrictTo('SUPERADMIN', 'FRANCHISEE'), jobsC
 router.get('/:id', requireSessionOrUser, jobsController.getJob);
 router.get('/:id/invoice', requireSessionOrUser, jobsController.getInvoice);
 router.get('/:id/invoice/download', requireSessionOrUser, jobsController.downloadInvoicePdf);
+router.post('/cashfree-test', protect, restrictTo('SUPERADMIN'), jobsController.createCashfreeTestJob);
 router.post('/', requireSessionOrUser, validate(createJobSchema), jobsController.createJob);
 router.put('/:id/status', protect, restrictTo('SUPERADMIN', 'FRANCHISEE', 'STAFF'), readOnlyGuard, validate(updateJobStatusSchema), jobsController.updateJobStatus);
 router.post('/:id/resolve-ambiguity', protect, restrictTo('SUPERADMIN', 'FRANCHISEE'), readOnlyGuard, validate(resolveAmbiguitySchema), jobsController.resolveAmbiguity);
