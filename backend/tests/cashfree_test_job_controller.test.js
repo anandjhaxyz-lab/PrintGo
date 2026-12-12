@@ -71,7 +71,7 @@ describe('staging Cashfree test-job controller isolation', () => {
     expect(mockPrisma.$transaction).not.toHaveBeenCalled();
   });
 
-  test('creates a $1 test-only job bound to the approved printer and immutable queue snapshot', async () => {
+  test('creates a ₹2 test-only job bound to the approved printer and immutable queue snapshot', async () => {
     const { res, next } = await invoke();
     expect(next).not.toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(201);
@@ -83,7 +83,7 @@ describe('staging Cashfree test-job controller isolation', () => {
     await tx(txMock);
     expect(txMock.document.create).toHaveBeenCalledWith({ data: expect.objectContaining({ size: 0, pages: 1 }) });
     expect(txMock.printJob.create).toHaveBeenCalledWith({ data: expect.objectContaining({
-      cost: 1, isTest: true, machineId: machine.id, printerDeviceId: device.id,
+      cost: 2, isTest: true, machineId: machine.id, printerDeviceId: device.id,
       printerWindowsQueueName: device.windowsPrinterName, paymentMode: 'CASHFREE_ONLINE'
     }), include: expect.any(Object) });
   });
