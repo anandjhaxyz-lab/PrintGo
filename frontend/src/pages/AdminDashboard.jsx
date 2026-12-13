@@ -422,6 +422,14 @@ const AdminDashboard = () => {
     return res.data;
   };
 
+  const handleRecordCashReturnEvidence = async (shortId, evidence) => {
+    const res = await axios.post(`${API_URL}/api/admin/jobs/${shortId}/cash-return-evidence`, evidence);
+    if (res.data?.success) {
+      await loadDashboardData();
+    }
+    return res.data;
+  };
+
   // Keep the active admin module in the URL so refresh, bookmarks, and browser Back/Forward restore it.
   useEffect(() => {
     const tabFromUrl = getAdminTabFromSearch(location.search);
@@ -579,6 +587,7 @@ const AdminDashboard = () => {
               records={reconciliationRecords}
               onRunReconciliation={handleRunReconciliation}
               onResolveDiscrepancy={handleResolveDiscrepancy}
+              onRecordCashReturnEvidence={handleRecordCashReturnEvidence}
               isSuperadmin={isSuperadmin}
             />
           )}
