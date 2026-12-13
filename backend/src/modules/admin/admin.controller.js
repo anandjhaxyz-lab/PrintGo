@@ -702,6 +702,23 @@ exports.confirmManualCashReturn = async (req, res, next) => {
   }
 };
 
+// Supplemental historical attestation. This records a new current-time audit event
+// only; it does not alter the original reconciliation, payment, or print job.
+exports.recordLateCashReturnAttestation = async (req, res, next) => {
+  try {
+    const { recordLateCashReturnAttestation } = require('../../services/lateCashReturnAttestation.service');
+    const result = await recordLateCashReturnAttestation({
+      shortId: req.params.shortId,
+      confirmationShortId: req.body?.confirmationShortId,
+      reason: req.body?.reason,
+      user: req.user
+    });
+    res.status(201).json({ success: true, message: 'Supplemental late cash-return attestation recorded.', data: result });
+  } catch (error) {
+    next(error);
+  }
+};
+
 exports.createTestPrintJob = async (req, res, next) => {
   try {
     const { createAuditableTestPrintJob } = require('../../services/printerDeviceTestPrint.service');

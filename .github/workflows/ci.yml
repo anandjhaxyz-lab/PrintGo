@@ -86,6 +86,14 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/printgo_disposable_target?schema=public
 
+      - name: Run PR56 Late Cash-Return Attestation PostgreSQL Concurrency Test
+        run: npx jest tests/lateCashReturnAttestation.postgres.integration.test.js --runInBand --forceExit
+        env:
+          NODE_ENV: test
+          JWT_SECRET: test_jwt_secret_ci_2026
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/printgo_disposable_target?schema=public
+          PR56_TEST_DB_PORT: "5432"
+
       - name: Verify Phase 1 Multi-Printer Legacy Backfill
         run: psql "$MIGRATION_TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f tests/sql/multi_printer_phase1_backfill.test.sql
         env:
