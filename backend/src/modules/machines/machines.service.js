@@ -199,8 +199,11 @@ const updateMachineStatus = async (id, status, io, user) => {
     include: { company: true }
   });
   
-  if (status === 'SUSPENDED') {
+  if (status === 'SUSPENDED' && io) {
     io.to(`machine_${id}`).emit('machine_suspended', { message: 'Your machine is suspended.' });
+    if (typeof io.in === 'function') {
+      io.in(`machine_${id}`).disconnectSockets(true);
+    }
   }
   
   return {
@@ -792,6 +795,92 @@ const getInstallationKeyStatus = async (machineId) => {
   return machine;
 };
 
+const rotateMachineKey = async (id, reason, user, io, ipAddress = null) => {
+  if (!user || user.role !== 'SUPERADMIN') {
+    throw new AppError('Only SUPERADMIN can rotate a machine key.', 403);
+  }
+
+  const normalizedReason = typeof reason === 'string' ? reason.trim() : '';
+  if (normalizedReason.length < 10) {
+    throw new AppError('A rotation reason of at least 10 characters is required.', 400);
+  }
+
+  const newMachineKey = crypto.randomBytes(32).toString('hex');
+
+  const updatedMachine = await prisma.$transaction(async (tx) => {
+    // Rotation must fail closed unless PostgreSQL row-level locking is available.
+    if (!tx || typeof tx.$queryRaw !== 'function') {
+      throw new AppError(
+        'Machine key rotation unavailable: PostgreSQL row-lock capability is required.',
+        503,
+        'MACHINE_KEY_ROTATION_STORAGE_UNAVAILABLE'
+      );
+    }
+    // Acquire row-level lock on Machine first to serialize concurrent rotations and prevent out-of-order overwrites.
+    const lockedRows = await tx.$queryRaw(Prisma.sql`SELECT id FROM "Machine" WHERE id = ${id} FOR UPDATE`);
+    if (!lockedRows || lockedRows.length !== 1) {
+      throw new AppError('Machine not found.', 404, 'MACHINE_NOT_FOUND');
+    }
+    const existing = await tx.machine.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        name: true,
+        activeInstallationId: true,
+        installationKeyStatus: true
+      }
+    });
+    if (!existing) {
+      throw new AppError('Machine not found.', 404);
+    }
+
+    const updated = await tx.machine.update({
+      where: { id },
+      data: {
+        machineKey: newMachineKey,
+        activeInstallationId: null,
+        installationPublicKey: null,
+        installationKeyAlgorithm: null,
+        installationKeyFormat: null,
+        installationKeyFingerprint: null,
+        installationEnrolledAt: null,
+        installationKeyStatus: null
+      },
+      include: { company: true }
+    });
+
+    await tx.activityLog.create({
+      data: {
+        action: 'MACHINE_KEY_ROTATED',
+        userId: user.id || null,
+        machineId: id,
+        ipAddress: ipAddress || null,
+        details: JSON.stringify({
+          reason: normalizedReason,
+          previousInstallationKeyStatus: existing.installationKeyStatus || null,
+          hadActiveInstallation: Boolean(existing.activeInstallationId)
+        })
+      }
+    });
+
+    return updated;
+  });
+
+  if (io) {
+    io.to(`machine_${id}`).emit('machine_key_rotated', {
+      message: 'Machine key rotated by administrator. Re-authentication with the new key is required.'
+    });
+    if (typeof io.in === 'function') {
+      io.in(`machine_${id}`).disconnectSockets(true);
+    }
+  }
+
+  return {
+    machine: withoutMachineKey(updatedMachine),
+    machineKey: newMachineKey
+  };
+};
+
 module.exports = {
   ONLINE_HEARTBEAT_WINDOW_MS,
   computeIsOnline,
@@ -807,5 +896,6 @@ module.exports = {
   cleanupEnrollmentChallenges,
   enrollInstallationKey,
   getInstallationKeyStatus,
+  rotateMachineKey,
   resetChallengeRateLimits
 };

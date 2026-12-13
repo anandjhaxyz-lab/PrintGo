@@ -7,9 +7,10 @@ function assertDisposableDatabaseUrl() {
   if (!raw) throw new Error('DATABASE_URL is required for this integration test.');
   const parsed = new URL(raw);
   const databaseName = parsed.pathname.replace(/^\//, '').split('?')[0];
+  const expectedPort = Number(process.env.PR56_TEST_DB_PORT || 5433);
   if (!['127.0.0.1', 'localhost'].includes(parsed.hostname) ||
-      String(parsed.port) !== '5433' || databaseName !== 'printgo_disposable_target') {
-    throw new Error('Safety stop: this test may run only on local printgo_disposable_target:5433.');
+      String(parsed.port) !== String(expectedPort) || databaseName !== 'printgo_disposable_target') {
+    throw new Error(`Safety stop: this test may run only on local printgo_disposable_target:${expectedPort}.`);
   }
 }
 

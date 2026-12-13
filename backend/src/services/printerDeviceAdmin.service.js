@@ -340,6 +340,8 @@ async function remapPrinterDevice(printerDeviceId, data = {}, user, prisma) {
 
 module.exports = {
   MIN_OPERATOR_REASON_LENGTH,
+  lockMachineAndDevice,
+  assertNoActiveDispatchLease,
   disablePrinterDevice,
   enablePrinterDevice,
   remapPrinterDevice

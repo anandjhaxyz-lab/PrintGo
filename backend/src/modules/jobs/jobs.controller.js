@@ -113,7 +113,7 @@ const resolveAmbiguity = async (req, res, next) => {
 
 const exportJobsCsv = async (req, res, next) => {
   try {
-    const result = await jobsService.getAllJobs(req.user, { limit: 1000 });
+    const result = await jobsService.getAllJobs(req.user, { limit: 1000, isTest: false });
     const jobs = Array.isArray(result) ? result : result.jobs;
     
     // Build CSV Header

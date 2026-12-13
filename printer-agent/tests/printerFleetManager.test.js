@@ -326,14 +326,14 @@ describe('PrinterFleetManager', () => {
       expect(monitorA.checkPrinterStatus).toHaveBeenCalledWith(socket);
       expect(monitorB.checkPrinterStatus).not.toHaveBeenCalled();
 
-      await jest.advanceTimersByTimeAsync(9000);
+      await jest.advanceTimersByTimeAsync(12000);
       expect(monitorB.checkPrinterStatus).toHaveBeenCalledWith(socket);
     } finally {
       jest.useRealTimers();
     }
   });
 
-  test('stagger-schedules three printer checks at 0, 9 and 18 seconds', async () => {
+  test('stagger-schedules three printer checks at 0, 12 and 24 seconds', async () => {
     const monitorA = { checkPrinterStatus: jest.fn() };
     const monitorB = { checkPrinterStatus: jest.fn() };
     const monitorC = { checkPrinterStatus: jest.fn() };
@@ -353,14 +353,93 @@ describe('PrinterFleetManager', () => {
       expect(monitorB.checkPrinterStatus).not.toHaveBeenCalled();
       expect(monitorC.checkPrinterStatus).not.toHaveBeenCalled();
 
-      await jest.advanceTimersByTimeAsync(8999);
+      await jest.advanceTimersByTimeAsync(11999);
       expect(monitorB.checkPrinterStatus).not.toHaveBeenCalled();
       await jest.advanceTimersByTimeAsync(1);
       expect(monitorB.checkPrinterStatus).toHaveBeenCalledTimes(1);
       expect(monitorC.checkPrinterStatus).not.toHaveBeenCalled();
-      await jest.advanceTimersByTimeAsync(9000);
+      await jest.advanceTimersByTimeAsync(12000);
       expect(monitorC.checkPrinterStatus).toHaveBeenCalledTimes(1);
       expect(manager.statusCheckTimers.size).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('throttles duplicate sweeps within 40s while permitting 45s poll ticks with up to 5s early timer jitter', async () => {
+    const monitor = { checkPrinterStatus: jest.fn() };
+    const manager = new PrinterFleetManager({
+      discoverPrinters: async () => [discovered('A')],
+      getDeviceRegistry: async () => [activeDevice('device-a', 'A')],
+      monitorFactory: () => monitor
+    });
+    jest.useFakeTimers();
+    try {
+      expect(PrinterFleetManager.STATUS_POLL_INTERVAL_MS).toBe(45000);
+      expect(PrinterFleetManager.STATUS_CHECK_INTERVAL_MS).toBe(40000);
+      expect(PrinterFleetManager.STATUS_QUERY_STAGGER_MS).toBe(12000);
+
+      await manager.refresh();
+      expect(manager.checkPrinterStatuses({ emit: jest.fn() })).toBe(1);
+      expect(manager.checkPrinterStatuses({ emit: jest.fn() })).toBe(0);
+      expect(monitor.checkPrinterStatus).toHaveBeenCalledTimes(1);
+
+      // Blocked right below the 40s throttle boundary
+      await jest.advanceTimersByTimeAsync(39999);
+      expect(manager.checkPrinterStatuses({ emit: jest.fn() })).toBe(0);
+
+      // Succeeds once 40s elapsed (covers 45s setInterval firing up to 5s early)
+      await jest.advanceTimersByTimeAsync(1);
+      expect(manager.checkPrinterStatuses({ emit: jest.fn() })).toBe(1);
+      expect(monitor.checkPrinterStatus).toHaveBeenCalledTimes(2);
+
+      // Simulates 15ms early Windows timer firing after a 45s nominal interval (44985ms)
+      await jest.advanceTimersByTimeAsync(44985);
+      expect(manager.checkPrinterStatuses({ emit: jest.fn() })).toBe(1);
+      expect(monitor.checkPrinterStatus).toHaveBeenCalledTimes(3);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('keeps continuous 3-printer telemetry intervals strictly below the 90s Admin UI freshness threshold even under timer jitter', async () => {
+    const recordedAt = { Epson: [], HP: [], Canon: [] };
+    const names = ['Epson', 'HP', 'Canon'];
+    const manager = new PrinterFleetManager({
+      discoverPrinters: async () => names.map((name) => discovered(name)),
+      getDeviceRegistry: async () => names.map((name) => activeDevice(`device-${name}`, name)),
+      monitorFactory: ({ printerName }) => ({
+        checkPrinterStatus: jest.fn(() => {
+          recordedAt[printerName].push(Date.now());
+        })
+      })
+    });
+
+    jest.useFakeTimers();
+    try {
+      await manager.refresh();
+      const socket = { emit: jest.fn() };
+
+      // Initial poll upon connect-time registry sync (t = 0)
+      expect(manager.checkPrinterStatuses(socket)).toBe(3);
+
+      // Advance through initial stagger (24s) then simulate early & late Windows 45s ticks
+      await jest.advanceTimersByTimeAsync(44950); // Sweep 2 fires 50ms early
+      expect(manager.checkPrinterStatuses(socket)).toBe(3);
+
+      await jest.advanceTimersByTimeAsync(45050); // Sweep 3 fires 50ms late
+      expect(manager.checkPrinterStatuses(socket)).toBe(3);
+
+      await jest.advanceTimersByTimeAsync(24000); // Allow Sweep 3 staggered checks to finish
+
+      for (const name of names) {
+        expect(recordedAt[name]).toHaveLength(3);
+        for (let i = 1; i < recordedAt[name].length; i++) {
+          const gapMs = recordedAt[name][i] - recordedAt[name][i - 1];
+          // Even adding 10s worst-case CIM query timeout must stay < 90000ms
+          expect(gapMs + 10000).toBeLessThan(90000);
+        }
+      }
     } finally {
       jest.useRealTimers();
     }
@@ -393,7 +472,7 @@ describe('PrinterFleetManager', () => {
       await manager.refresh();
       expect(oldMonitorA.dispose).toHaveBeenCalledTimes(1);
       expect(oldMonitorB.dispose).toHaveBeenCalledTimes(1);
-      await jest.advanceTimersByTimeAsync(18000);
+      await jest.advanceTimersByTimeAsync(30000);
 
       expect(oldMonitorB.checkPrinterStatus).not.toHaveBeenCalled();
       expect(manager.statusCheckTimers.size).toBe(0);

@@ -204,7 +204,7 @@ const processJob = async (shortId) => {
       where: { shortId },
       include: { document: true, printerDevice: true, payment: true }
     });
-    if (!dbJob) return;
+    if (!dbJob) return { outcome: 'NOT_FOUND', dispatched: false };
 
     // Device-bound jobs are dispatched only after the explicit feature gate and
     // a fresh DB check of Machine ownership, approval evidence and exact queue.
@@ -238,14 +238,36 @@ const processJob = async (shortId) => {
 
       if (blockedCode) {
         await failBlockedDeviceDispatch(dbJob, 'WAITING', blockedCode, blockedReason);
-        return;
+        return { outcome: 'BLOCKED', dispatched: false, code: blockedCode, reason: blockedReason };
       }
     }
 
     // Validate state transition using state machine
     if (!isValidJobTransition(dbJob.status, 'PRINTING')) {
       console.warn(`Job ${shortId}: cannot transition from ${dbJob.status} to PRINTING, skipping`);
-      return;
+      return {
+        outcome: dbJob.status === 'PRINTING' ? 'ALREADY_IN_PROGRESS' : 'NOT_DISPATCHED',
+        dispatched: false,
+        currentStatus: dbJob.status
+      };
+    }
+
+    // Preflight Socket.IO and machine binding before claiming WAITING -> PRINTING
+    if (!globalIo) {
+      console.warn(`Job ${shortId}: Socket.IO is unavailable before claim; leaving job in WAITING.`);
+      return {
+        outcome: 'NOT_DISPATCHED',
+        dispatched: false,
+        reason: 'SOCKET_IO_UNAVAILABLE'
+      };
+    }
+    if (!dbJob.machineId) {
+      console.warn(`Job ${shortId}: missing machineId before claim; refusing dispatch without claiming WAITING.`);
+      return {
+        outcome: 'INVALID_JOB',
+        dispatched: false,
+        reason: 'MISSING_MACHINE'
+      };
     }
 
     // Atomic test-and-set: guarantee exactly-once transition from WAITING to PRINTING
@@ -261,7 +283,7 @@ const processJob = async (shortId) => {
 
     if (updateResult.count === 0) {
       console.warn(`Job ${shortId}: cannot claim WAITING lock (job is already printing or processed), skipping physical print dispatch`);
-      return;
+      return { outcome: 'ALREADY_IN_PROGRESS', dispatched: false };
     }
 
     const updatedJob = await prisma.printJob.findUnique({
@@ -271,7 +293,7 @@ const processJob = async (shortId) => {
 
     if (!updatedJob) {
       console.error(`[POST_CLAIM_ERROR] Job ${shortId}: claimed successfully but record could not be re-fetched from database`);
-      return;
+      return { outcome: 'NOT_FOUND', dispatched: false };
     }
 
     // QG-01: Check document presence and filename
@@ -281,7 +303,7 @@ const processJob = async (shortId) => {
         where: { shortId },
         data: { status: 'FAILED' }
       });
-      return;
+      return { outcome: 'INVALID_JOB', dispatched: false, reason: 'MISSING_DOCUMENT' };
     }
 
     // QG-02: Check machine assignment
@@ -291,7 +313,7 @@ const processJob = async (shortId) => {
         where: { shortId },
         data: { status: 'FAILED' }
       });
-      return;
+      return { outcome: 'INVALID_JOB', dispatched: false, reason: 'MISSING_MACHINE' };
     }
 
     // Re-check immediately before sending the Agent event. A concurrent Admin
@@ -318,10 +340,11 @@ const processJob = async (shortId) => {
           'PRINTER_DEVICE_CHANGED_BEFORE_DISPATCH',
           'The selected physical printer changed or became unavailable before Agent dispatch. Please contact shop staff.'
         );
-        return;
+        return { outcome: 'BLOCKED', dispatched: false, code: 'PRINTER_DEVICE_CHANGED_BEFORE_DISPATCH' };
       }
     }
 
+    let handoffSent = false;
     if (globalIo) {
         // Emit status change to machine room + admins only
         // Emit status change is now handled universally by Prisma $extends
@@ -349,16 +372,26 @@ const processJob = async (shortId) => {
         
         if (updatedJob.machineId) {
           globalIo.to(`machine_${updatedJob.machineId}`).emit('physical_print_job', printData);
+          handoffSent = true;
         } else {
           // No machineId assigned — cannot send to a specific printer
           // Log a warning instead of broadcasting to ALL sockets
           console.warn(`Job ${updatedJob.shortId} has no machineId — cannot route to printer agent`);
         }
       }
-      
+
+      if (!handoffSent) {
+        return {
+          outcome: 'NOT_DISPATCHED',
+          dispatched: false,
+          reason: globalIo ? 'MISSING_MACHINE' : 'SOCKET_IO_UNAVAILABLE'
+        };
+      }
+
       console.log(`Job ${shortId} is now PRINTING. Waiting for agent feedback...`);
       // The physical printer agent will now respond with 'print_spooler_success' or 'print_spooler_error'
       // which will be handled in socket.js to mark the job as COMPLETED or FAILED.
+      return { outcome: 'HANDOFF_SENT', dispatched: true };
   } catch(e) {
     console.error(`Error processing job ${shortId}:`, e);
     throw e;
@@ -401,6 +434,190 @@ const initWorker = async (io) => {
     useRedis = false;
     console.warn('BullMQ worker failed to start; using the development/test in-memory fallback:', error.message);
     return null;
+  }
+};
+
+const QUEUE_OPERATION_TIMEOUT_MS = 2500;
+
+const withQueueTimeout = async (promise, label = 'operation') => {
+  let timeoutId;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timeoutId = setTimeout(
+          () => reject(new Error(`Redis queue ${label} timed out after ${QUEUE_OPERATION_TIMEOUT_MS}ms`)),
+          QUEUE_OPERATION_TIMEOUT_MS
+        );
+      })
+    ]);
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
+  }
+};
+
+/**
+ * Enqueues or verifies a test-print job in BullMQ without blindly assuming
+ * Queue.add() created a new job. Fails closed if an existing deterministic
+ * job is in `failed` or mismatched state, and verifies post-add presence.
+ */
+const enqueueTestPrintWithVerification = async (shortId, io) => {
+  if (io) globalIo = io;
+  const deterministicJobId = `print_${shortId}`;
+
+  if (useRedis && printQueue) {
+    const classifyVerifiedJob = async (queueJob, isExisting) => {
+      if (!queueJob) {
+        return {
+          outcome: 'UNVERIFIED',
+          dispatchState: 'UNKNOWN',
+          retryable: true,
+          queueJobId: deterministicJobId,
+          reason: 'BullMQ add() resolved, but job was not present on verification lookup.'
+        };
+      }
+      if (queueJob.data?.shortId !== shortId) {
+        return {
+          outcome: 'AMBIGUOUS',
+          dispatchState: 'QUEUE_JOB_MISMATCH',
+          retryable: false,
+          queueJobId: deterministicJobId,
+          reason: 'BullMQ job payload shortId does not match target test job.'
+        };
+      }
+
+      const state = await withQueueTimeout(queueJob.getState(), 'state lookup');
+      if (['waiting', 'delayed', 'active', 'waiting-children'].includes(state)) {
+        return {
+          outcome: isExisting ? 'ALREADY_QUEUED' : 'ENQUEUED',
+          dispatchState: state === 'active' ? 'ACTIVE' : 'QUEUED',
+          retryable: false,
+          queueJobId: deterministicJobId,
+          queueState: state
+        };
+      }
+      if (state === 'completed') {
+        return {
+          outcome: 'QUEUE_WORKER_COMPLETED',
+          dispatchState: 'WORKER_COMPLETED',
+          retryable: false,
+          queueJobId: deterministicJobId,
+          queueState: state
+        };
+      }
+      if (state === 'failed') {
+        return {
+          outcome: 'FAILED_IN_QUEUE',
+          dispatchState: 'QUEUE_FAILED',
+          retryable: false,
+          queueJobId: deterministicJobId,
+          queueState: state,
+          failedReason: queueJob.failedReason || 'Previous BullMQ job failed.'
+        };
+      }
+
+      return {
+        outcome: 'AMBIGUOUS',
+        dispatchState: 'UNKNOWN',
+        retryable: true,
+        queueJobId: deterministicJobId,
+        queueState: state,
+        reason: `Unexpected BullMQ job state: ${state}`
+      };
+    };
+
+    try {
+      const existingQueueJob = await withQueueTimeout(printQueue.getJob(deterministicJobId), 'lookup');
+      if (existingQueueJob) {
+        return await classifyVerifiedJob(existingQueueJob, true);
+      }
+
+      await withQueueTimeout(
+        printQueue.add('printJob', { shortId }, {
+          jobId: deterministicJobId,
+          attempts: 1, // Preserve the no-automatic-reprint safety policy.
+          removeOnComplete: true,
+          removeOnFail: false
+        }),
+        'enqueue'
+      );
+
+      const verifiedJob = await withQueueTimeout(printQueue.getJob(deterministicJobId), 'post-enqueue lookup');
+      return await classifyVerifiedJob(verifiedJob, false);
+    } catch (error) {
+      return {
+        outcome: 'QUEUE_UNAVAILABLE',
+        dispatchState: 'WAITING',
+        retryable: true,
+        queueJobId: deterministicJobId,
+        error: error.message
+      };
+    }
+  }
+
+  if (isRedisRequired) {
+    return {
+      outcome: 'QUEUE_UNAVAILABLE',
+      dispatchState: 'WAITING',
+      retryable: true,
+      queueJobId: deterministicJobId,
+      error: 'Durable print queue is not ready; refusing an in-memory physical print dispatch.'
+    };
+  }
+
+  try {
+    const processResult = await processJob(shortId);
+    if (processResult && processResult.outcome === 'HANDOFF_SENT') {
+      return {
+        outcome: 'DISPATCHED_IN_MEMORY',
+        dispatchState: 'DISPATCHED_IN_MEMORY',
+        retryable: false,
+        queueJobId: deterministicJobId,
+        queueState: 'in_memory'
+      };
+    }
+
+    if (processResult && processResult.outcome === 'ALREADY_IN_PROGRESS') {
+      return {
+        outcome: 'ALREADY_IN_PROGRESS_IN_MEMORY',
+        dispatchState: processResult.currentStatus || 'ALREADY_IN_PROGRESS',
+        retryable: false,
+        queueJobId: deterministicJobId,
+        queueState: 'in_memory',
+        reason: 'Job was already claimed or is in progress; no duplicate dispatch occurred.'
+      };
+    }
+
+    return {
+      outcome: 'AMBIGUOUS',
+      dispatchState: processResult?.outcome || 'NOT_DISPATCHED',
+      retryable: false,
+      queueJobId: deterministicJobId,
+      queueState: 'in_memory',
+      reason: processResult?.reason || processResult?.code || 'In-memory processJob did not emit physical_print_job.'
+    };
+  } catch (error) {
+    const postErrJob = await prisma.printJob.findUnique({
+      where: { shortId },
+      select: { status: true }
+    }).catch(() => null);
+    if (postErrJob && postErrJob.status === 'PRINTING') {
+      return {
+        outcome: 'AMBIGUOUS',
+        dispatchState: 'AMBIGUOUS_IN_MEMORY',
+        retryable: false,
+        queueJobId: deterministicJobId,
+        queueState: 'in_memory',
+        reason: `In-memory dispatch threw after claiming PRINTING: ${error.message}`
+      };
+    }
+    return {
+      outcome: 'QUEUE_UNAVAILABLE',
+      dispatchState: 'WAITING',
+      retryable: true,
+      queueJobId: deterministicJobId,
+      error: error.message
+    };
   }
 };
 
@@ -885,6 +1102,7 @@ const _setQueueForTesting = (mockQueue, isRedis, io) => {
 module.exports = {
   processJob,
   startPrintingProcess,
+  enqueueTestPrintWithVerification,
   calculateEstimatedWaitTime,
   initWorker,
   cleanupAbandonedJobs,

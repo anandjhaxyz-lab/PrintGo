@@ -7,6 +7,7 @@ export const AdminTopbar = ({
   period, 
   onPeriodChange, 
   onRefresh, 
+  refreshTitle = 'Refresh dashboard data',
   isRefreshing, 
   onToggleSidebar,
   isLive = true
@@ -89,8 +90,10 @@ export const AdminTopbar = ({
 
         {/* Refresh Action */}
         <button
+          type="button"
           onClick={onRefresh}
           disabled={isRefreshing}
+          title={refreshTitle}
           style={{
             display: 'flex',
             alignItems: 'center',

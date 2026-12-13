@@ -52,6 +52,8 @@ describe('Phase 3.12 — Authoritative Printer Availability in Admin Overview An
     mockPrisma.machine.findMany.mockResolvedValue([
       {
         id: 'm-1',
+        printerModel: 'Legacy Printer',
+        connectionType: 'USB',
         status: 'ACTIVE',
         lastOnline: null,
         printerStatuses: [],
@@ -74,6 +76,8 @@ describe('Phase 3.12 — Authoritative Printer Availability in Admin Overview An
     mockPrisma.machine.findMany.mockResolvedValue([
       {
         id: 'm-2',
+        printerModel: 'Legacy Printer',
+        connectionType: 'USB',
         status: 'ACTIVE',
         lastOnline: expiredHeartbeat,
         printerStatuses: [
@@ -102,6 +106,8 @@ describe('Phase 3.12 — Authoritative Printer Availability in Admin Overview An
     mockPrisma.machine.findMany.mockResolvedValue([
       {
         id: 'm-3',
+        printerModel: 'Legacy Printer',
+        connectionType: 'USB',
         status: 'ACTIVE',
         lastOnline: freshHeartbeat,
         printerStatuses: [], // No telemetry rows
@@ -124,6 +130,8 @@ describe('Phase 3.12 — Authoritative Printer Availability in Admin Overview An
     mockPrisma.machine.findMany.mockResolvedValue([
       {
         id: 'm-4',
+        printerModel: 'Legacy Printer',
+        connectionType: 'USB',
         status: 'ACTIVE',
         lastOnline: freshHeartbeat,
         printerStatuses: [
@@ -153,6 +161,8 @@ describe('Phase 3.12 — Authoritative Printer Availability in Admin Overview An
     mockPrisma.machine.findMany.mockResolvedValue([
       {
         id: 'm-5',
+        printerModel: 'Legacy Printer',
+        connectionType: 'USB',
         status: 'ACTIVE',
         lastOnline: freshHeartbeat,
         printerStatuses: [
@@ -183,6 +193,8 @@ describe('Phase 3.12 — Authoritative Printer Availability in Admin Overview An
     mockPrisma.machine.findMany.mockResolvedValue([
       {
         id: 'm-6',
+        printerModel: 'Legacy Printer',
+        connectionType: 'USB',
         status: 'ACTIVE',
         lastOnline: freshHeartbeat,
         printerStatuses: [
@@ -214,6 +226,8 @@ describe('Phase 3.12 — Authoritative Printer Availability in Admin Overview An
       // Machine 1: Online & Ready
       {
         id: 'm-ready',
+        printerModel: 'Legacy Printer',
+        connectionType: 'USB',
         status: 'ACTIVE',
         lastOnline: freshTime,
         printerStatuses: [{ timestamp: freshTime, isOnline: true, paperStatus: 'OK', jamStatus: false }],
@@ -221,6 +235,8 @@ describe('Phase 3.12 — Authoritative Printer Availability in Admin Overview An
       // Machine 2: Agent Offline (missing heartbeat)
       {
         id: 'm-agent-off',
+        printerModel: 'Legacy Printer',
+        connectionType: 'USB',
         status: 'ACTIVE',
         lastOnline: staleTime,
         printerStatuses: [{ timestamp: freshTime, isOnline: true }],
@@ -228,6 +244,8 @@ describe('Phase 3.12 — Authoritative Printer Availability in Admin Overview An
       // Machine 3: Printer Disconnected
       {
         id: 'm-printer-disc',
+        printerModel: 'Legacy Printer',
+        connectionType: 'USB',
         status: 'ACTIVE',
         lastOnline: freshTime,
         printerStatuses: [{ timestamp: freshTime, isOnline: false }],
@@ -235,6 +253,8 @@ describe('Phase 3.12 — Authoritative Printer Availability in Admin Overview An
       // Machine 4: Telemetry Stale
       {
         id: 'm-telemetry-stale',
+        printerModel: 'Legacy Printer',
+        connectionType: 'USB',
         status: 'ACTIVE',
         lastOnline: freshTime,
         printerStatuses: [{ timestamp: staleTime, isOnline: true }],
@@ -242,6 +262,8 @@ describe('Phase 3.12 — Authoritative Printer Availability in Admin Overview An
       // Machine 5: Inactive administrative status
       {
         id: 'm-inactive',
+        printerModel: 'Legacy Printer',
+        connectionType: 'USB',
         status: 'INACTIVE',
         lastOnline: freshTime,
         printerStatuses: [{ timestamp: freshTime, isOnline: true }],
@@ -291,27 +313,132 @@ describe('Phase 3.12 — Authoritative Printer Availability in Admin Overview An
           id: true,
           status: true,
           lastOnline: true,
+          printerModel: true,
+          connectionType: true,
           printerStatuses: {
             take: 1,
             orderBy: { timestamp: 'desc' },
           },
           printerDevices: {
-            where: { status: 'ACTIVE' },
+            where: { status: 'ACTIVE', approvedAt: { not: null }, windowsPrinterName: { not: null } },
             select: {
               id: true,
               displayName: true,
               windowsPrinterName: true,
               status: true,
+              approvedAt: true,
               healthStatus: true,
               lastTelemetryAt: true,
               updatedAt: true,
             },
+          },
+          printerQrs: {
+            where: { status: 'ACTIVE', printerDeviceId: null },
+            take: 1,
+            select: { id: true, status: true, printerDeviceId: true },
           },
         },
       })
     );
   });
 
+  test('10a. Empty placeholder Machines do not inflate the physical printer KPI', async () => {
+    mockPrisma.machine.findMany.mockResolvedValue([
+      {
+        id: 'm-placeholder',
+        status: 'SUSPENDED',
+        printerModel: 'Unknown',
+        connectionType: 'Unknown',
+        lastOnline: null,
+        printerStatuses: [],
+        printerDevices: [{
+          id: 'unapproved-child',
+          status: 'ACTIVE',
+          approvedAt: null,
+          windowsPrinterName: null,
+          healthStatus: 'UNKNOWN'
+        }],
+        printerQrs: []
+      }
+    ]);
+
+    const res = await getOverviewStats(superadminUser, { period: '30d' });
+
+    expect(res.hardware).toEqual({
+      totalMachines: 1,
+      totalPrinters: 0,
+      activePrinters: 0,
+      offlinePrinters: 0,
+    });
+  });
+
+  test('10b. ACTIVE but unapproved or unbound child devices are excluded from printer counts', async () => {
+    const fresh = new Date(Date.now() - 10 * 1000);
+    mockPrisma.machine.findMany.mockResolvedValue([
+      {
+        id: 'm-unapproved',
+        status: 'ACTIVE',
+        lastOnline: fresh,
+        printerModel: 'Unknown',
+        connectionType: 'Unknown',
+        printerStatuses: [],
+        printerQrs: [],
+        printerDevices: [
+          {
+            id: 'device-no-approval',
+            status: 'ACTIVE',
+            approvedAt: null,
+            windowsPrinterName: 'Queue A',
+            healthStatus: 'ONLINE',
+            lastTelemetryAt: fresh,
+            updatedAt: fresh
+          },
+          {
+            id: 'device-no-queue',
+            status: 'ACTIVE',
+            approvedAt: fresh,
+            windowsPrinterName: '  ',
+            healthStatus: 'ONLINE',
+            lastTelemetryAt: fresh,
+            updatedAt: fresh
+          }
+        ]
+      }
+    ]);
+
+    const res = await getOverviewStats(superadminUser, { period: '30d' });
+
+    expect(res.hardware).toEqual({
+      totalMachines: 1,
+      totalPrinters: 0,
+      activePrinters: 0,
+      offlinePrinters: 0,
+    });
+  });
+
+  test('10c. Active legacy Machine QR preserves one-printer fallback when metadata is Unknown', async () => {
+    mockPrisma.machine.findMany.mockResolvedValue([
+      {
+        id: 'm-legacy-qr',
+        status: 'ACTIVE',
+        lastOnline: null,
+        printerModel: 'Unknown',
+        connectionType: 'Unknown',
+        printerStatuses: [],
+        printerDevices: [],
+        printerQrs: [{ id: 'legacy-qr-1', status: 'ACTIVE', printerDeviceId: null }]
+      }
+    ]);
+
+    const res = await getOverviewStats(superadminUser, { period: '30d' });
+
+    expect(res.hardware).toEqual({
+      totalMachines: 1,
+      totalPrinters: 1,
+      activePrinters: 0,
+      offlinePrinters: 1,
+    });
+  });
   test('10. Hardware response structure has exact required fields', async () => {
     mockPrisma.machine.findMany.mockResolvedValue([]);
 
@@ -346,6 +473,7 @@ describe('Phase 3.12 — Authoritative Printer Availability in Admin Overview An
             displayName: 'Epson L6460',
             windowsPrinterName: 'Epson L6460',
             status: 'ACTIVE',
+            approvedAt: new Date(Date.now() - 60 * 1000),
             healthStatus: 'ONLINE',
             lastTelemetryAt: freshTelemetry,
             updatedAt: freshTelemetry,
@@ -355,6 +483,7 @@ describe('Phase 3.12 — Authoritative Printer Availability in Admin Overview An
             displayName: 'Canon',
             windowsPrinterName: 'Canon',
             status: 'ACTIVE',
+            approvedAt: new Date(Date.now() - 60 * 1000),
             healthStatus: 'ONLINE',
             lastTelemetryAt: freshTelemetry,
             updatedAt: freshTelemetry,
@@ -373,6 +502,7 @@ describe('Phase 3.12 — Authoritative Printer Availability in Admin Overview An
             displayName: 'HP',
             windowsPrinterName: 'HP',
             status: 'ACTIVE',
+            approvedAt: new Date(Date.now() - 60 * 1000),
             healthStatus: 'OFFLINE',
             lastTelemetryAt: freshTelemetry,
             updatedAt: freshTelemetry,

@@ -1,6 +1,10 @@
 const { evaluatePrinterReadiness } = require('./printerStatusMapping');
 const ACTIVE_DEVICE_STATUS = 'ACTIVE';
-const STATUS_QUERY_STAGGER_MS = 9000;
+// 12s stagger keeps sequential 10s-max CIM queries non-overlapping (3 printers finish <= 34s).
+const STATUS_QUERY_STAGGER_MS = 12000;
+// 45s poll interval with 40s throttle gives 5s Windows timer-jitter margin within the 90s UI budget.
+const STATUS_POLL_INTERVAL_MS = 45000;
+const STATUS_CHECK_INTERVAL_MS = 40000;
 const VALID_DEVICE_STATUSES = new Set([
   'DISCOVERY_REQUIRED',
   'PENDING_APPROVAL',
@@ -89,6 +93,7 @@ class PrinterFleetManager {
     this.discoveredPrinters = [];
     this.lastRefreshAt = null;
     this.statusCheckTimers = new Set();
+    this.lastStatusCheckAt = 0;
   }
 
   cancelPendingStatusChecks() {
@@ -265,6 +270,10 @@ class PrinterFleetManager {
   }
 
   checkPrinterStatuses(socket) {
+    if (this.monitors.size === 0) return 0;
+    const now = Date.now();
+    if (this.lastStatusCheckAt && now - this.lastStatusCheckAt < STATUS_CHECK_INTERVAL_MS) return 0;
+    this.lastStatusCheckAt = now;
     let checksScheduled = 0;
     let index = 0;
     for (const monitor of this.monitors.values()) {
@@ -290,6 +299,8 @@ class PrinterFleetManager {
 }
 
 PrinterFleetManager.STATUS_QUERY_STAGGER_MS = STATUS_QUERY_STAGGER_MS;
+PrinterFleetManager.STATUS_POLL_INTERVAL_MS = STATUS_POLL_INTERVAL_MS;
+PrinterFleetManager.STATUS_CHECK_INTERVAL_MS = STATUS_CHECK_INTERVAL_MS;
 
 module.exports = {
   PrinterFleetError,
