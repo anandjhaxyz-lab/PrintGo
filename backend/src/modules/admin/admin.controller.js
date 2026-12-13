@@ -718,3 +718,29 @@ exports.recordLateCashReturnAttestation = async (req, res, next) => {
     next(error);
   }
 };
+
+// Historical cash-return evidence for the two reviewed ₹2 jobs. This is an
+// append-only ActivityLog event; it never resolves or mutates financial records.
+exports.recordCashReturnEvidence = async (req, res, next) => {
+  try {
+    const { recordCashReturnEvidence } = require('../../services/cashReturnEvidence.service');
+    const result = await recordCashReturnEvidence({
+      shortId: req.params.shortId,
+      confirmationShortId: req.body?.confirmationShortId,
+      cashReturned: req.body?.cashReturned,
+      returnedAt: req.body?.returnedAt,
+      operatorStatement: req.body?.operatorStatement,
+      customerAcknowledgement: req.body?.customerAcknowledgement,
+      acknowledgementMethod: req.body?.acknowledgementMethod,
+      evidenceReference: req.body?.evidenceReference,
+      user: req.user
+    });
+    res.status(201).json({
+      success: true,
+      message: 'Historical cash-return evidence recorded as a supplemental audit event.',
+      data: result
+    });
+  } catch (error) {
+    next(error);
+  }
+};

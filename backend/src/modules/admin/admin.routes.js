@@ -33,6 +33,7 @@ router.get('/reports/:type/export', restrictTo('SUPERADMIN', 'FRANCHISEE'), admi
 router.post('/jobs/:shortId/confirm-cash', restrictTo('SUPERADMIN', 'FRANCHISEE', 'STAFF'), adminController.confirmCashPayment);
 router.post('/jobs/:shortId/confirm-cash-return', restrictTo('SUPERADMIN'), adminController.confirmManualCashReturn);
 router.post('/jobs/:shortId/late-cash-return-attestation', restrictTo('SUPERADMIN'), adminController.recordLateCashReturnAttestation);
+router.post('/jobs/:shortId/cash-return-evidence', restrictTo('SUPERADMIN'), adminController.recordCashReturnEvidence);
 
 router.post('/dispatch-job', restrictTo('SUPERADMIN'), async (req, res, next) => {
   try {
