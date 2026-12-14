@@ -121,7 +121,7 @@ describe('Admin Reconcile Job Security, Validation & Multi-Tenancy (Findings 2 &
 
       expect(res.status).toBe(400);
       expect(res.body.success).toBe(false);
-      expect(res.body.error).toMatch(/explicit outcome of COMPLETED or FAILED is required/i);
+      expect(res.body.error).toMatch(/explicit outcome of COMPLETED, FAILED, or CANCELLED_AFTER_PARTIAL_PRINT is required/i);
     });
 
     test('2. Rejects request with missing or empty shortId with 400 Bad Request', async () => {
@@ -160,7 +160,7 @@ describe('Admin Reconcile Job Security, Validation & Multi-Tenancy (Findings 2 &
 
       expect(res.status).toBe(400);
       expect(res.body.success).toBe(false);
-      expect(res.body.error).toMatch(/explicit outcome of COMPLETED or FAILED is required/i);
+      expect(res.body.error).toMatch(/explicit outcome of COMPLETED, FAILED, or CANCELLED_AFTER_PARTIAL_PRINT is required/i);
     });
 
     test('5. Rejects missing reason with 400 Bad Request', async () => {
