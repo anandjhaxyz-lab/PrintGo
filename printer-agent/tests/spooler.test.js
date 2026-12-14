@@ -47,13 +47,13 @@ describe('SpoolerMonitor', () => {
     mockSocket = {
       emit: jest.fn()
     };
-    
-    monitor = new SpoolerMonitor({ 
-      execFile: mockExecFile, 
+
+    monitor = new SpoolerMonitor({
+      execFile: mockExecFile,
       printerName: 'TestPrinter',
       platform: 'win32'
     });
-    
+
     fs.existsSync.mockReturnValue(true);
     fs.unlinkSync.mockClear();
   });
@@ -582,10 +582,14 @@ describe('SpoolerMonitor', () => {
   describe('startPollingJob', () => {
     it('should emit physical success when job is cleared from queue', () => {
       const jobId = 'job123';
-      
+
       let callCount = 0;
       mockExecFile.mockImplementation((cmd, args, a3, a4) => {
         const callback = typeof a3 === 'function' ? a3 : a4;
+        if (args.join(' ').includes('Get-WinEvent')) {
+          callback(null, JSON.stringify({ DocumentName: 'temp.pdf', PrinterName: 'TestPrinter', PagesPrinted: 1 }));
+          return;
+        }
         callCount++;
         if (callCount === 1) {
           // First poll: Job is in queue
@@ -597,11 +601,11 @@ describe('SpoolerMonitor', () => {
       });
 
       monitor.startPollingJob(jobId, 'temp.pdf', mockSocket);
-      
+
       // Advance timers by 2 seconds (1st poll: in queue)
       jest.advanceTimersByTime(2000);
       expect(mockSocket.emit).not.toHaveBeenCalledWith('print_physical_success', expect.any(Object));
-      
+
       // Advance timers by 2 seconds (2nd poll: cleared from queue)
       jest.advanceTimersByTime(2000);
       expect(mockSocket.emit).toHaveBeenCalledWith('print_physical_success', expect.objectContaining({ jobId }));
@@ -618,7 +622,7 @@ describe('SpoolerMonitor', () => {
         callback(null, '');
       });
 
-      monitor.startPollingJob(jobId, 'temp.pdf', mockSocket);
+      monitor.startPollingJob(jobId, 'temp.pdf', mockSocket, {}, { maxAttempts: 60 });
 
       jest.advanceTimersByTime(6000);
       expect(mockSocket.emit).not.toHaveBeenCalledWith('print_physical_success', expect.any(Object));
@@ -628,7 +632,7 @@ describe('SpoolerMonitor', () => {
       expect(mockSocket.emit).toHaveBeenCalledWith('print_physical_ambiguous', expect.objectContaining({
         jobId,
         wasSeenInQueue: false,
-        reason: 'Spooler timeout; no exact PrintService completion evidence'
+        reason: 'Spooler timeout; no correlated PrintService completion evidence'
       }));
       expect(mockSocket.emit).not.toHaveBeenCalledWith('print_physical_success', expect.any(Object));
     });
@@ -645,7 +649,7 @@ describe('SpoolerMonitor', () => {
         }
       });
 
-      monitor.startPollingJob(jobId, 'C:\\jobs\\temp.pdf', mockSocket);
+      monitor.startPollingJob(jobId, 'C:\\jobs\\temp.pdf', mockSocket, {}, { maxAttempts: 60 });
       jest.advanceTimersByTime(122000);
 
       expect(mockSocket.emit).toHaveBeenCalledWith('print_physical_success', expect.objectContaining({
@@ -655,9 +659,61 @@ describe('SpoolerMonitor', () => {
       expect(mockSocket.emit).not.toHaveBeenCalledWith('print_physical_ambiguous', expect.any(Object));
     });
 
+    it('tracks a generic driver-renamed queue job beyond two minutes until it clears', () => {
+      const jobId = 'job-long-running';
+      const dispatchStartedAt = new Date().toISOString();
+      let queuePolls = 0;
+      mockExecFile.mockImplementation((cmd, args, a3, a4) => {
+        const callback = typeof a3 === 'function' ? a3 : a4;
+        if (args.join(' ').includes('Get-WinEvent')) {
+          callback(null, JSON.stringify({ JobId: '206', DocumentName: 'Print Document', PrinterName: 'TestPrinter', PagesPrinted: 12 }));
+          return;
+        }
+        queuePolls++;
+        if (queuePolls <= 180) {
+          callback(null, JSON.stringify({
+            Id: 206,
+            DocumentName: 'Print Document',
+            JobStatus: 'Printing',
+            SubmittedTime: dispatchStartedAt,
+            TotalPages: 12,
+            PagesPrinted: 3
+          }));
+        } else {
+          callback(null, '');
+        }
+      });
+
+      monitor.startPollingJob(jobId, 'temp.pdf', mockSocket, {}, { dispatchStartedAt });
+      jest.advanceTimersByTime(362000);
+
+      expect(queuePolls).toBeGreaterThan(180);
+      expect(mockSocket.emit).toHaveBeenCalledWith('print_physical_success', expect.objectContaining({ jobId, wasSeenInQueue: true }));
+      expect(mockSocket.emit).not.toHaveBeenCalledWith('print_physical_ambiguous', expect.any(Object));
+    });
+
+    it('correlates a generic Event 307 label to the exact spooler JobId after timeout', () => {
+      const jobId = 'job-generic-event';
+      const dispatchStartedAt = new Date().toISOString();
+      mockExecFile.mockImplementation((cmd, args, a3, a4) => {
+        const callback = typeof a3 === 'function' ? a3 : a4;
+        const script = args.join(' ');
+        if (script.includes('Get-WinEvent')) {
+          callback(null, JSON.stringify({ JobId: '206', DocumentName: 'Print Document', PrinterName: 'TestPrinter', PagesPrinted: 12 }));
+        } else {
+          callback(null, JSON.stringify({ Id: 206, DocumentName: 'Print Document', JobStatus: 'Printing', SubmittedTime: dispatchStartedAt }));
+        }
+      });
+
+      monitor.startPollingJob(jobId, 'C:\\\\jobs\\\\temp.pdf', mockSocket, {}, { dispatchStartedAt, maxAttempts: 1 });
+      jest.advanceTimersByTime(4000);
+
+      expect(mockSocket.emit).toHaveBeenCalledWith('print_physical_success', expect.objectContaining({ jobId, completionEvidence: 'windows_printservice_event_307' }));
+      expect(mockSocket.emit).not.toHaveBeenCalledWith('print_physical_ambiguous', expect.any(Object));
+    });
     it('should emit physical error if spooler reports PaperJam', () => {
       const jobId = 'job456';
-      
+
       mockExecFile.mockImplementation((cmd, args, a3, a4) => {
         const callback = typeof a3 === 'function' ? a3 : a4;
         if (args.join(' ').includes('Remove-PrintJob')) {
@@ -668,7 +724,7 @@ describe('SpoolerMonitor', () => {
       });
 
       monitor.startPollingJob(jobId, 'temp.pdf', mockSocket);
-      
+
       jest.advanceTimersByTime(2000);
       expect(mockSocket.emit).toHaveBeenCalledWith('print_physical_error', { jobId, error: 'PaperJam' });
       expect(fs.unlinkSync).toHaveBeenCalledWith('temp.pdf');
@@ -676,14 +732,14 @@ describe('SpoolerMonitor', () => {
 
     it('should timeout and emit physical error if job stays in queue > 2 minutes', () => {
       const jobId = 'job789';
-      
+
       mockExecFile.mockImplementation((cmd, args, a3, a4) => {
         const callback = typeof a3 === 'function' ? a3 : a4;
         callback(null, JSON.stringify({ DocumentName: jobId, JobStatus: 'Printing' }));
       });
 
-      monitor.startPollingJob(jobId, 'temp.pdf', mockSocket);
-      
+      monitor.startPollingJob(jobId, 'temp.pdf', mockSocket, {}, { maxAttempts: 60 });
+
       // Advance by 120 seconds (60 intervals of 2000ms)
       jest.advanceTimersByTime(120000);
       expect(mockSocket.emit).not.toHaveBeenCalledWith('print_physical_ambiguous', expect.any(Object));

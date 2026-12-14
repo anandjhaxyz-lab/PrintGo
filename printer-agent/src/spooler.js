@@ -38,7 +38,7 @@ function buildProcessErrorDiagnostics(error, stderr) {
 
 function buildPrintJobQueryCommand(printerName) {
   const encodedName = encodePowerShellValue(printerName);
-  return `$printerName = [System.Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('${encodedName}')); Get-PrintJob -PrinterName $printerName -ErrorAction SilentlyContinue | Select-Object Id, DocumentName, JobStatus | ConvertTo-Json`;
+  return `$printerName = [System.Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('${encodedName}')); Get-PrintJob -PrinterName $printerName -ErrorAction SilentlyContinue | Select-Object Id, DocumentName, JobStatus, SubmittedTime, TotalPages, PagesPrinted, Size | ConvertTo-Json`;
 }
 
 function buildRemovePrintJobCommand(printerName, jobId) {
@@ -308,7 +308,7 @@ class SpoolerMonitor {
     });
   }
 
-  startPollingJob(jobId, localFilePath, socket, printerBinding = {}) {
+  startPollingJob(jobId, localFilePath, socket, printerBinding = {}, options = {}) {
     const eventBinding = printerBinding && printerBinding.printerDeviceId
       ? {
           printerDeviceId: printerBinding.printerDeviceId,
@@ -328,11 +328,13 @@ class SpoolerMonitor {
     }
 
     console.log(`👀 Monitoring spooler queue for Job ${jobId}...`);
+    const dispatchStartedAt = options.dispatchStartedAt ? new Date(options.dispatchStartedAt) : new Date();
     const monitoringStartedAt = new Date();
     let checkAttempts = 0;
-    let wasSeenInQueue = false; 
+    let wasSeenInQueue = false;
+    let spoolerJobId = null;
     let isPollingExecution = false;
-    const maxAttempts = 60; // 60 iterations (with 2s delay = ~2 minutes)
+    const maxAttempts = Number.isInteger(options.maxAttempts) && options.maxAttempts > 0 ? options.maxAttempts : 450; // 15 minutes at 2-second polling intervals
     
     const pollSpooler = setInterval(() => {
       // Guard against overlapping PowerShell processes
@@ -355,9 +357,9 @@ class SpoolerMonitor {
             let events = [];
             try { const raw = (eventStdout || '').trim(); events = raw ? JSON.parse(raw) : []; }
             catch (_) { return emitAmbiguous('Spooler timeout; PrintService completion evidence malformed'); }
-            if (!hasMatchingPrintCompletionEvent(events, this.printerName, expectedDocumentName)) return emitAmbiguous('Spooler timeout; no exact PrintService completion evidence');
-            if (this.journal) this.journal.recordCompleted(jobId, { completionEvidence: 'windows_printservice_event_307', documentName: expectedDocumentName, printerName: this.printerName, ...eventBinding });
-            socket.emit('print_physical_success', { jobId, completionEvidence: 'windows_printservice_event_307', ...eventBinding });
+            if (!hasMatchingPrintCompletionEvent(events, this.printerName, expectedDocumentName, spoolerJobId)) return emitAmbiguous('Spooler timeout; no correlated PrintService completion evidence');
+            if (this.journal) this.journal.recordCompleted(jobId, { completionEvidence: 'windows_printservice_event_307', documentName: expectedDocumentName, printerName: this.printerName, spoolerJobId, ...eventBinding });
+            socket.emit('print_physical_success', { jobId, completionEvidence: 'windows_printservice_event_307', spoolerJobId, ...eventBinding });
             if (fs.existsSync(localFilePath)) fs.unlinkSync(localFilePath);
           });
         } else {
@@ -384,6 +386,25 @@ class SpoolerMonitor {
             // Queue is currently empty!
             // CRITICAL SAFETY RULE: Never mark COMPLETED solely because the spooler queue is empty!
             if (wasSeenInQueue) {
+              // Windows queue removal alone is not proof of printing. Require Event 307,
+              // correlated by spooler JobId when available or exact document name otherwise.
+              if (this.isWin) {
+                isPollingExecution = true;
+                const eventQueryStart = new Date(monitoringStartedAt.getTime() - 5000);
+                execWindowsCommand(this.execFile, 'powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', buildPrintCompletionEventQueryCommand(eventQueryStart)], { timeout: 10000, maxBuffer: 1024 * 1024, windowsHide: true }, (eventError, eventStdout) => {
+                  isPollingExecution = false;
+                  if (eventError) return;
+                  let events = [];
+                  try { const raw = (eventStdout || '').trim(); events = raw ? JSON.parse(raw) : []; }
+                  catch (_) { return; }
+                  if (!hasMatchingPrintCompletionEvent(events, this.printerName, path.basename(localFilePath), spoolerJobId)) return;
+                  clearInterval(pollSpooler);
+                  if (this.journal) this.journal.recordCompleted(jobId, { wasSeenInQueue: true, spoolerJobId, completionEvidence: 'windows_printservice_event_307', ...eventBinding });
+                  socket.emit('print_physical_success', { jobId, wasSeenInQueue: true, spoolerJobId, completionEvidence: 'windows_printservice_event_307', ...eventBinding });
+                  if (fs.existsSync(localFilePath)) fs.unlinkSync(localFilePath);
+                });
+                return;
+              }
               // Verified transition: It was in queue, and now is safely cleared
               clearInterval(pollSpooler);
               console.log(`✅ Job ${jobId} physically completed (verified in spooler and cleared)!`);
@@ -400,10 +421,19 @@ class SpoolerMonitor {
             let jobs = JSON.parse(stdout);
             if (!Array.isArray(jobs)) jobs = [jobs];
 
-            const ourJob = jobs.find(j => j.DocumentName && j.DocumentName.includes(jobId));
+            const exactJob = jobs.find(j => j.DocumentName && j.DocumentName.includes(jobId));
+            const dispatchTime = dispatchStartedAt.getTime() - 5000;
+            const recentJobs = jobs.filter((j) => {
+              const submittedAt = j && j.SubmittedTime ? new Date(j.SubmittedTime).getTime() : NaN;
+              return Number.isFinite(submittedAt) && submittedAt >= dispatchTime;
+            });
+            // Drivers may rename the document to a generic label. Bind only when
+            // exactly one queue item was submitted in this job dispatch window.
+            const ourJob = exactJob || (recentJobs.length === 1 ? recentJobs[0] : null);
             
             if (ourJob) {
-              wasSeenInQueue = true; 
+              wasSeenInQueue = true;
+              if (ourJob.Id !== undefined && ourJob.Id !== null) spoolerJobId = String(ourJob.Id);
               const status = ourJob.JobStatus || '';
               if (status.includes('Error') || status.includes('PaperOut') || status.includes('PaperJam') || status.includes('Blocked')) {
                 clearInterval(pollSpooler);
