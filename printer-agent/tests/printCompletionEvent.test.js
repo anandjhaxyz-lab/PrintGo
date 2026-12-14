@@ -8,7 +8,7 @@ describe('Windows PrintService Event 307 completion evidence', () => {
     expect(normalizeDocumentName('C:\\agent\\temp\\job-12345.pdf')).toBe(document);
   });
 
-  test('matches exact Event 307 Param2 document and Param5 printer values', () => {
+  test('matches exact Event 307 document and printer values when no spooler id is available', () => {
     const event307 = { DocumentName: 'job-12345.pdf', PrinterName: printer };
     expect(hasMatchingPrintCompletionEvent([event307], printer, document)).toBe(true);
     expect(hasMatchingPrintCompletionEvent([{ ...event307, PrinterName: 'Canon Queue' }], printer, document)).toBe(false);
@@ -16,16 +16,22 @@ describe('Windows PrintService Event 307 completion evidence', () => {
     expect(hasMatchingPrintCompletionEvent([{ ...event307, DocumentName: 'job-12345.pdf-copy' }], printer, document)).toBe(false);
   });
 
-  test('rejects generic document labels when Windows job-name logging is unavailable', () => {
+  test('correlates generic Windows document labels by exact observed spooler JobId and printer', () => {
+    const event307 = { JobId: '206', DocumentName: 'Print Document', PrinterName: printer, PagesPrinted: 12 };
+    expect(hasMatchingPrintCompletionEvent([event307], printer, document, 206)).toBe(true);
+    expect(hasMatchingPrintCompletionEvent([{ ...event307, JobId: '207' }], printer, document, 206)).toBe(false);
+    expect(hasMatchingPrintCompletionEvent([{ ...event307, PrinterName: 'Canon Queue' }], printer, document, 206)).toBe(false);
+    expect(hasMatchingPrintCompletionEvent([{ ...event307, PagesPrinted: 0 }], printer, document, 206)).toBe(false);
     expect(hasMatchingPrintCompletionEvent([{ DocumentName: 'Print Document', PrinterName: printer }], printer, document)).toBe(false);
-    expect(hasMatchingPrintCompletionEvent([{ DocumentName: 'Print Document', PrinterName: printer }], printer, 'Print Document')).toBe(false);
   });
 
-  test('queries Event 307 XML using named Param2 document and Param5 printer fields', () => {
+  test('queries Event 307 XML using JobId Param1, document Param2, printer Param5 and pages Param8', () => {
     const command = buildPrintCompletionEventQueryCommand(new Date('2026-12-07T10:00:00.000Z'));
+    expect(command).toContain("local-name()='Param1'");
     expect(command).toContain("local-name()='Param2'");
     expect(command).toContain("local-name()='Param5'");
-    expect(command).toContain("Id = 307");
+    expect(command).toContain("local-name()='Param8'");
+    expect(command).toContain('Id = 307');
   });
 
   test('is case-insensitive and fails closed on missing or malformed evidence', () => {
