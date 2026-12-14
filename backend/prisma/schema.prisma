@@ -497,6 +497,8 @@ model PrintHistory {
   printJob     PrintJob @relation(fields: [printJobId], references: [id], onDelete: Cascade)
   success      Boolean
   errorDetails String?
+  pagesPrinted Int?
+  pagesPrintedUnknown Boolean @default(false)
   completedAt  DateTime @default(now())
 
   createdAt DateTime @default(now())

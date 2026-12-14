@@ -57,7 +57,9 @@ router.post('/reconcile-job', restrictTo('SUPERADMIN', 'FRANCHISEE'), async (req
       evidence,
       physicalConfirmation,
       physicalVerificationConfirmed,
-      spoolerEmptyOnly
+      spoolerEmptyOnly,
+      pagesPrinted,
+      pagesPrintedUnknown
     } = req.body || {};
 
     if (!shortId || typeof shortId !== 'string' || !shortId.trim()) {
@@ -70,12 +72,16 @@ router.post('/reconcile-job', restrictTo('SUPERADMIN', 'FRANCHISEE'), async (req
       return res.status(400).json({ success: false, error: 'Historical baseline job ab36197e is protected and cannot be altered' });
     }
 
-    // Require explicit outcome: must be 'COMPLETED' or 'FAILED'
-    if (!outcome || !['COMPLETED', 'FAILED'].includes(outcome)) {
-      return res.status(400).json({
-        success: false,
-        error: 'An explicit outcome of COMPLETED or FAILED is required to reconcile a job.'
-      });
+    // Partial-print outcomes require an explicit unknown page count; never infer a count.
+    const isPartialPrint = outcome === 'CANCELLED_AFTER_PARTIAL_PRINT';
+    if (!outcome || !['COMPLETED', 'FAILED', 'CANCELLED_AFTER_PARTIAL_PRINT'].includes(outcome)) {
+      return res.status(400).json({ success: false, error: 'An explicit outcome of COMPLETED, FAILED, or CANCELLED_AFTER_PARTIAL_PRINT is required to reconcile a job.' });
+    }
+    if (isPartialPrint && (pagesPrintedUnknown !== true || (pagesPrinted !== undefined && pagesPrinted !== null))) {
+      return res.status(400).json({ success: false, error: 'CANCELLED_AFTER_PARTIAL_PRINT requires pagesPrintedUnknown: true and pagesPrinted: null or omitted. Printed pages must not be guessed.' });
+    }
+    if (!isPartialPrint && pagesPrintedUnknown === true) {
+      return res.status(400).json({ success: false, error: 'pagesPrintedUnknown is only valid with CANCELLED_AFTER_PARTIAL_PRINT.' });
     }
 
     // Validate operator reason: minimum 10 non-whitespace characters, max 500
@@ -164,6 +170,8 @@ router.post('/reconcile-job', restrictTo('SUPERADMIN', 'FRANCHISEE'), async (req
       reason: operatorReason,
       physicalConfirmation: outcome === 'COMPLETED',
       spoolerEmptyOnly: false,
+      pagesPrinted: isPartialPrint ? null : (pagesPrinted ?? null),
+      pagesPrintedUnknown: isPartialPrint,
       ipAddress: req.ip
     }, req.user);
 

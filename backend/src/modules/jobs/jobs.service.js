@@ -228,8 +228,15 @@ const createJob = async (jobData) => {
 
 const resolveAmbiguousJob = async (shortId, data = {}, user = null) => {
   const outcome = data.outcome || data.status;
-  if (!outcome || !['COMPLETED', 'FAILED'].includes(outcome)) {
-    throw new AppError('Ambiguous PRINTING jobs can only be resolved to COMPLETED or FAILED.', 400);
+  if (!outcome || !['COMPLETED', 'FAILED', 'CANCELLED_AFTER_PARTIAL_PRINT'].includes(outcome)) {
+    throw new AppError('Ambiguous PRINTING jobs can only be resolved to COMPLETED, FAILED, or CANCELLED_AFTER_PARTIAL_PRINT.', 400);
+  }
+  const isPartialPrint = outcome === 'CANCELLED_AFTER_PARTIAL_PRINT';
+  if (isPartialPrint && (data.pagesPrintedUnknown !== true || (data.pagesPrinted !== undefined && data.pagesPrinted !== null))) {
+    throw new AppError('CANCELLED_AFTER_PARTIAL_PRINT requires an unknown printed-page count. Do not estimate pages printed.', 400);
+  }
+  if (!isPartialPrint && data.pagesPrintedUnknown === true) {
+    throw new AppError('Unknown printed-page count is only valid for CANCELLED_AFTER_PARTIAL_PRINT.', 400);
   }
 
   // Baseline job protection
@@ -330,9 +337,13 @@ const resolveAmbiguousJob = async (shortId, data = {}, user = null) => {
       data: {
         printJobId: currentJob.id,
         success: outcome === 'COMPLETED',
-        errorDetails: outcome === 'COMPLETED'
-          ? `Physical verification confirmed by operator: ${operatorReason}`
-          : `Physical inspection failure resolved by operator: ${operatorReason}`,
+        errorDetails: isPartialPrint
+          ? 'Partial print cancelled by operator. Printed page count: UNKNOWN. ' + operatorReason
+          : outcome === 'COMPLETED'
+            ? 'Physical verification confirmed by operator: ' + operatorReason
+            : 'Physical inspection failure resolved by operator: ' + operatorReason,
+        pagesPrinted: isPartialPrint ? null : (data.pagesPrinted ?? null),
+        pagesPrintedUnknown: isPartialPrint,
         completedAt: now
       }
     });
@@ -352,6 +363,8 @@ const resolveAmbiguousJob = async (shortId, data = {}, user = null) => {
           operatorRole: user?.role || 'UNKNOWN',
           operatorReason,
           physicalConfirmation: outcome === 'COMPLETED',
+          pagesPrinted: isPartialPrint ? null : (data.pagesPrinted ?? null),
+          pagesPrintedUnknown: isPartialPrint,
           timestamp: now.toISOString()
         }),
         userId: user?.id || null,
@@ -391,6 +404,8 @@ const updateJobStatus = async (shortId, status, user = null, options = {}) => {
       physicalConfirmation: options.physicalConfirmation,
       physicalVerificationConfirmed: options.physicalVerificationConfirmed,
       spoolerEmptyOnly: options.spoolerEmptyOnly,
+      pagesPrinted: options.pagesPrinted,
+      pagesPrintedUnknown: options.pagesPrintedUnknown,
       ipAddress: options.ipAddress
     }, user);
   }

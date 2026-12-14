@@ -74,7 +74,7 @@ export const JobsView = ({ jobs, machines, onRefresh, onReconcileJob }) => {
     if (outcome === 'COMPLETED' && !physicalConfirmed) { setReconcileState(prev => ({ ...prev, error: 'Physical confirmation is required before marking COMPLETED.' })); return; }
     setReconcileState(prev => ({ ...prev, submitting: true, error: '' }));
     try {
-      const response = await axios.post(API_URL + '/api/admin/reconcile-job', { shortId: job.shortId, outcome, reason: cleanReason, ...(outcome === 'COMPLETED' ? { physicalConfirmation: true } : {}) });
+      const response = await axios.post(API_URL + '/api/admin/reconcile-job', { shortId: job.shortId, outcome, reason: cleanReason, ...(outcome === 'COMPLETED' ? { physicalConfirmation: true } : {}), ...(outcome === 'CANCELLED_AFTER_PARTIAL_PRINT' ? { pagesPrinted: null, pagesPrintedUnknown: true } : {}) });
       if (!response.data?.success) throw new Error(response.data?.error || 'Job reconciliation failed.');
       setReconcileState({ job: null, outcome: 'FAILED', reason: '', physicalConfirmed: false, submitting: false, error: '' });
       if (selectedJob?.id === job.id) setSelectedJob(null);
@@ -435,9 +435,11 @@ export const JobsView = ({ jobs, machines, onRefresh, onReconcileJob }) => {
             <label htmlFor="reconcile-outcome">Verified outcome</label>
             <select id="reconcile-outcome" className="admin-input" value={reconcileState.outcome} disabled={reconcileState.submitting} onChange={event => setReconcileState(prev => ({ ...prev, outcome: event.target.value, physicalConfirmed: false, error: '' }))}>
               <option value="FAILED">FAILED — paper did not print / failure confirmed</option>
+              <option value="CANCELLED_AFTER_PARTIAL_PRINT">CANCELLED_AFTER_PARTIAL_PRINT — some pages printed; exact count unknown</option>
               <option value="COMPLETED">COMPLETED — physical print verified</option>
             </select>
             {reconcileState.outcome === 'COMPLETED' && <label style={{ display: 'block', margin: '10px 0' }}><input type="checkbox" checked={reconcileState.physicalConfirmed} disabled={reconcileState.submitting} onChange={event => setReconcileState(prev => ({ ...prev, physicalConfirmed: event.target.checked, error: '' }))} /> I physically verified that the customer's document came out of the printer.</label>}
+            {reconcileState.outcome === 'CANCELLED_AFTER_PARTIAL_PRINT' && <p role="note" style={{ margin: '10px 0', color: '#92400e' }}>Printed page count will be recorded as UNKNOWN. This action only records the audited outcome; it does not retry or dispatch printing.</p>}
             <label htmlFor="reconcile-reason">Operator reason (10–500 characters)</label>
             <textarea id="reconcile-reason" className="admin-input" rows={4} maxLength={500} value={reconcileState.reason} disabled={reconcileState.submitting} onChange={event => setReconcileState(prev => ({ ...prev, reason: event.target.value, error: '' }))} style={{ width: '100%' }} />
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 14 }}>
