@@ -5,7 +5,7 @@ import { io } from 'socket.io-client';
 import { AdminLogin } from '../components/admin/AdminLogin';
 import {
   updatePrinterDeviceStatusFromSocketEvent,
-  appendPrinterDeviceTelemetryHistory
+  appendKioskTelemetryHistory
 } from '../utils/printerDeviceTelemetry';
 import { AdminSidebar } from '../components/admin/AdminSidebar';
 import { AdminTopbar } from '../components/admin/AdminTopbar';
@@ -111,7 +111,7 @@ const AdminDashboard = () => {
 
   // Telemetry & Hardware Realtime
   const [printerStatus, setPrinterStatus] = useState({ isError: false, message: 'Online' });
-  const [telemetryHistory, setTelemetryHistory] = useState([]);
+  const [telemetryByMachine, setTelemetryByMachine] = useState({});
   const [printerDeviceStatuses, setPrinterDeviceStatuses] = useState({});
 
   // Verify stored token on mount
@@ -316,7 +316,7 @@ const AdminDashboard = () => {
 
     socket.on('printer_status_update', (status) => {
       if (status.telemetry) {
-        setTelemetryHistory(prev => appendPrinterDeviceTelemetryHistory(prev, status));
+        setTelemetryByMachine(prev => appendKioskTelemetryHistory(prev, status));
       }
       // Child-printer compatibility telemetry is not authoritative Machine health.
       const hasMachineHealth = typeof status?.isReady === 'boolean' ||
@@ -348,13 +348,13 @@ const AdminDashboard = () => {
     socket.on('printer_device_status_update', (status) => {
       setPrinterDeviceStatuses(prev => updatePrinterDeviceStatusFromSocketEvent(prev, status));
       if (status?.telemetry) {
-        setTelemetryHistory(prev => appendPrinterDeviceTelemetryHistory(prev, status));
+        setTelemetryByMachine(prev => appendKioskTelemetryHistory(prev, status));
       }
     });
 
     socket.on('printer_kiosk_telemetry', (status) => {
       if (status?.telemetry) {
-        setTelemetryHistory(prev => appendPrinterDeviceTelemetryHistory(prev, status));
+        setTelemetryByMachine(prev => appendKioskTelemetryHistory(prev, status));
       }
     });
 
@@ -548,7 +548,7 @@ const AdminDashboard = () => {
           {currentTab === 'printers' && (
             <PrintersView
               machines={machines}
-              telemetryHistory={telemetryHistory}
+              telemetryByMachine={telemetryByMachine}
               printerStatus={printerStatus}
               currentUser={currentUser}
               printerDeviceStatuses={printerDeviceStatuses}

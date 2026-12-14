@@ -1,105 +1,129 @@
-import React from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import { Activity, Server, Cpu, HardDrive } from 'lucide-react';
 
-export const TelemetryDashboard = ({ history }) => {
-  if (!history || history.length === 0) {
-    return (
-      <div className="glass-panel" style={{ marginTop: '24px' }}>
-        <h2 style={{ fontSize: '1.25rem', marginBottom: '16px' }}>Live Kiosk Telemetry</h2>
-        <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-secondary)' }}>
-          Waiting for telemetry data from printer agent...
-        </div>
-      </div>
-    );
-  }
+export const TelemetryDashboard = ({ machines = [], historyByMachine = {} }) => {
+  const machineOptions = useMemo(() => {
+    if (machines.length > 0) return machines.filter(machine => machine?.id);
+    return Object.keys(historyByMachine).map(id => ({ id, name: id }));
+  }, [machines, historyByMachine]);
 
+  const [selectedMachineId, setSelectedMachineId] = useState(() => machineOptions[0]?.id || '');
+
+  useEffect(() => {
+    if (!machineOptions.some(machine => machine.id === selectedMachineId)) {
+      setSelectedMachineId(machineOptions[0]?.id || '');
+    }
+  }, [machineOptions, selectedMachineId]);
+
+  const selectedMachine = machineOptions.find(machine => machine.id === selectedMachineId);
+  const history = Array.isArray(historyByMachine[selectedMachineId])
+    ? historyByMachine[selectedMachineId]
+    : [];
   const latest = history[history.length - 1];
 
   const formatUptime = (secondsStr) => {
     const totalSeconds = parseInt(secondsStr, 10);
     if (isNaN(totalSeconds)) return 'N/A';
-    const days = Math.floor(totalSeconds / (3600*24));
-    const hours = Math.floor(totalSeconds % (3600*24) / 3600);
+    const days = Math.floor(totalSeconds / (3600 * 24));
+    const hours = Math.floor(totalSeconds % (3600 * 24) / 3600);
     const mins = Math.floor(totalSeconds % 3600 / 60);
     return `${days}d ${hours}h ${mins}m`;
   };
 
   return (
     <div className="glass-panel" style={{ marginTop: '24px' }}>
-      <h2 style={{ fontSize: '1.25rem', marginBottom: '16px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-        <Activity size={20} color="var(--primary)" /> 
-        Live Kiosk Telemetry 
-        <span style={{ fontSize: '0.875rem', fontWeight: 'normal', color: 'var(--text-secondary)', marginLeft: 'auto' }}>
-          {latest.printerName}
-        </span>
-      </h2>
-      
-      <div className="stats-grid" style={{ marginBottom: '24px' }}>
-        <div className="stat-card" style={{ background: 'rgba(255,255,255,0.05)' }}>
-          <div className="stat-header">
-            Uptime
-            <div className="icon-wrapper"><Server size={18} /></div>
-          </div>
-          <div className="stat-value" style={{ fontSize: '1.25rem' }}>
-            {formatUptime(latest.telemetry?.uptime)}
-          </div>
-        </div>
-
-        <div className="stat-card" style={{ background: 'rgba(255,255,255,0.05)' }}>
-          <div className="stat-header">
-            Memory Usage
-            <div className="icon-wrapper"><HardDrive size={18} /></div>
-          </div>
-          <div className="stat-value" style={{ fontSize: '1.25rem' }}>
-            {latest.telemetry?.memoryUsage || 'N/A'}
-          </div>
-        </div>
-
-        <div className="stat-card" style={{ background: 'rgba(255,255,255,0.05)' }}>
-          <div className="stat-header">
-            Hardware / OS
-            <div className="icon-wrapper"><Cpu size={18} /></div>
-          </div>
-          <div className="stat-value" style={{ fontSize: '1.25rem' }}>
-            {latest.telemetry?.platform} / {latest.telemetry?.arch}
-          </div>
-        </div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap', marginBottom: '16px' }}>
+        <h2 style={{ fontSize: '1.25rem', margin: 0, display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <Activity size={20} color="var(--primary)" />
+          Live Kiosk Telemetry
+        </h2>
+        {machineOptions.length > 1 ? (
+          <label style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--text-secondary)', fontSize: '0.875rem' }}>
+            Machine
+            <select
+              aria-label="Select kiosk machine for telemetry"
+              value={selectedMachineId}
+              onChange={event => setSelectedMachineId(event.target.value)}
+              style={{ maxWidth: '280px', padding: '7px 10px', borderRadius: '8px', border: '1px solid var(--border-color, #cbd5e1)', background: 'var(--surface, #fff)', color: 'inherit' }}
+            >
+              {machineOptions.map(machine => (
+                <option key={machine.id} value={machine.id}>{machine.name || machine.id}</option>
+              ))}
+            </select>
+          </label>
+        ) : selectedMachine ? (
+          <span style={{ marginLeft: 'auto', fontSize: '0.875rem', color: 'var(--text-secondary)' }}>
+            Machine: {selectedMachine.name || selectedMachine.id}
+          </span>
+        ) : null}
       </div>
 
-      <div style={{ height: '250px', width: '100%', marginTop: '16px' }}>
-        <ResponsiveContainer width="100%" height="100%">
-          <LineChart data={history} margin={{ top: 5, right: 20, bottom: 5, left: 0 }}>
-            <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.1)" />
-            <XAxis 
-              dataKey="time" 
-              stroke="var(--text-secondary)" 
-              fontSize={12} 
-              tickMargin={10} 
-            />
-            <YAxis 
-              stroke="var(--text-secondary)" 
-              fontSize={12}
-              domain={[0, 100]}
-              tickFormatter={(val) => `${val}%`}
-            />
-            <Tooltip 
-              contentStyle={{ background: '#1e293b', border: 'none', borderRadius: '8px', color: '#fff' }}
-              itemStyle={{ color: 'var(--primary)' }}
-            />
-            <Line 
-              type="monotone" 
-              dataKey="memVal" 
-              stroke="var(--primary)" 
-              strokeWidth={2}
-              dot={{ r: 3, fill: 'var(--primary)' }}
-              activeDot={{ r: 6 }}
-              name="Memory Usage %"
-              isAnimationActive={false}
-            />
-          </LineChart>
-        </ResponsiveContainer>
-      </div>
+      {!selectedMachineId || !latest ? (
+        <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-secondary)' }}>
+          {selectedMachineId
+            ? `Waiting for host telemetry from ${selectedMachine?.name || 'this machine'}…`
+            : 'No kiosk machines available for telemetry.'}
+        </div>
+      ) : (
+        <div key={selectedMachineId}>
+          <div className="stats-grid" style={{ marginBottom: '24px' }}>
+            <div className="stat-card" style={{ background: 'rgba(255,255,255,0.05)' }}>
+              <div className="stat-header">
+                Uptime
+                <div className="icon-wrapper"><Server size={18} /></div>
+              </div>
+              <div className="stat-value" style={{ fontSize: '1.25rem' }}>
+                {formatUptime(latest.telemetry?.uptime)}
+              </div>
+            </div>
+
+            <div className="stat-card" style={{ background: 'rgba(255,255,255,0.05)' }}>
+              <div className="stat-header">
+                Memory Usage
+                <div className="icon-wrapper"><HardDrive size={18} /></div>
+              </div>
+              <div className="stat-value" style={{ fontSize: '1.25rem' }}>
+                {latest.telemetry?.memoryUsage || 'N/A'}
+              </div>
+            </div>
+
+            <div className="stat-card" style={{ background: 'rgba(255,255,255,0.05)' }}>
+              <div className="stat-header">
+                Hardware / OS
+                <div className="icon-wrapper"><Cpu size={18} /></div>
+              </div>
+              <div className="stat-value" style={{ fontSize: '1.25rem' }}>
+                {latest.telemetry?.platform || 'N/A'} / {latest.telemetry?.arch || 'N/A'}
+              </div>
+            </div>
+          </div>
+
+          <div style={{ height: '250px', width: '100%', marginTop: '16px' }}>
+            <ResponsiveContainer width="100%" height="100%">
+              <LineChart data={history} margin={{ top: 5, right: 20, bottom: 5, left: 0 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.1)" />
+                <XAxis dataKey="time" stroke="var(--text-secondary)" fontSize={12} tickMargin={10} />
+                <YAxis stroke="var(--text-secondary)" fontSize={12} domain={[0, 100]} tickFormatter={(val) => `${val}%`} />
+                <Tooltip
+                  contentStyle={{ background: '#1e293b', border: 'none', borderRadius: '8px', color: '#fff' }}
+                  itemStyle={{ color: 'var(--primary)' }}
+                />
+                <Line
+                  type="monotone"
+                  dataKey="memVal"
+                  stroke="var(--primary)"
+                  strokeWidth={2}
+                  dot={{ r: 3, fill: 'var(--primary)' }}
+                  activeDot={{ r: 6 }}
+                  name="Memory Usage %"
+                  isAnimationActive={false}
+                />
+              </LineChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
