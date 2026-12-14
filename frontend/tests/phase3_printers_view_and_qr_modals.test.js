@@ -127,7 +127,7 @@ test('1. Printers with no QR render NOT GENERATED badge and empty state message'
   const html = renderToStaticMarkup(
     React.createElement(PrintersView, {
       machines: [mockMachineA],
-      telemetryHistory: [],
+      telemetryByMachine: {},
       printerStatus: { isError: false },
       currentUser: userSuperadmin
     })
@@ -287,7 +287,7 @@ test('10. Multi-tenant Franchisee scoping: Franchisee A cannot generate QR for F
   const html = renderToStaticMarkup(
     React.createElement(PrintersView, {
       machines: [mockMachineB],
-      telemetryHistory: [],
+      telemetryByMachine: {},
       printerStatus: { isError: false },
       currentUser: userFranchiseeA
     })

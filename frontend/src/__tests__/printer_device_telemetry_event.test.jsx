@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   updatePrinterDeviceStatusFromSocketEvent,
-  appendPrinterDeviceTelemetryHistory
+  appendKioskTelemetryHistory
 } from '../utils/printerDeviceTelemetry';
 
 describe('per-printer telemetry socket event ordering', () => {
@@ -51,82 +51,74 @@ describe('per-printer telemetry socket event ordering', () => {
   });
 });
 
-
-describe('live kiosk telemetry from per-printer status events', () => {
-  it('adds sanitized system telemetry to the live history', () => {
-    const now = new Date('2026-12-02T00:00:05.000Z');
-    const previous = [{
-      printerName: 'Epson L6460',
-      lastTelemetryAt: '2026-12-02T00:00:01.000Z',
-      telemetry: { memoryUsage: '20.00%' },
-      memVal: 20
-    }];
-    const event = {
-      printerDeviceId: 'device-a',
-      printerName: 'Canon',
-      lastTelemetryAt: '2026-12-02T00:00:04.000Z',
-      telemetry: {
-        memoryUsage: '42.50%',
-        uptime: '12345s',
-        platform: 'win32',
-        arch: 'x64'
-      }
-    };
-
-    const next = appendPrinterDeviceTelemetryHistory(previous, event, now);
-
-    expect(next).toHaveLength(2);
-    expect(next[1]).toMatchObject({
-      printerName: 'Canon',
-      lastTelemetryAt: '2026-12-02T00:00:04.000Z',
-      memVal: 42.5,
-      telemetry: event.telemetry
-    });
-    expect(next[1].time).toBeTruthy();
+describe('machine-scoped live kiosk host telemetry', () => {
+  const sample = (machineId, lastTelemetryAt, memoryUsage, printerDeviceId) => ({
+    machineId,
+    printerDeviceId,
+    printerName: printerDeviceId,
+    lastTelemetryAt,
+    telemetry: {
+      memoryUsage,
+      uptime: '12345s',
+      platform: 'win32',
+      arch: 'x64'
+    }
   });
 
-  it('ignores out-of-order device telemetry and events without a telemetry object', () => {
-    const previous = [{
-      printerName: 'Epson L6460',
-      lastTelemetryAt: '2026-12-02T00:00:04.000Z',
-      telemetry: { memoryUsage: '20.00%' },
-      memVal: 20
-    }];
-
-    expect(appendPrinterDeviceTelemetryHistory(previous, {
-      printerDeviceId: 'device-a',
-      lastTelemetryAt: '2026-12-02T00:00:03.000Z',
-      telemetry: { memoryUsage: '99.00%' }
-    }, new Date('2026-12-02T00:00:05.000Z'))).toBe(previous);
-    expect(appendPrinterDeviceTelemetryHistory(previous, {
-      printerDeviceId: 'device-a',
-      lastTelemetryAt: '2026-12-02T00:00:05.000Z'
-    }, new Date('2026-12-02T00:00:05.000Z'))).toBe(previous);
-  });
-});
-
-
-describe('duplicate-safe legacy telemetry compatibility broadcast', () => {
-  it('does not append the same device sample twice when both socket event names arrive', () => {
+  it('keeps separate histories for two kiosk machines', () => {
     const now = new Date('2026-12-02T00:00:05.000Z');
-    const sample = {
-      printerName: 'Epson L6460',
-      lastTelemetryAt: '2026-12-02T00:00:04.000Z',
-      telemetry: {
-        memoryUsage: '42.50%',
-        uptime: '12345s',
-        platform: 'win32',
-        arch: 'x64'
-      }
-    };
+    const first = appendKioskTelemetryHistory({}, sample('machine-a', '2026-12-02T00:00:01.100Z', '20.00%', 'epson'), now);
+    const next = appendKioskTelemetryHistory(first, sample('machine-b', '2026-12-02T00:00:01.200Z', '42.50%', 'canon'), now);
 
-    const fromDeviceEvent = appendPrinterDeviceTelemetryHistory([], {
-      printerDeviceId: 'device-a',
-      ...sample
-    }, now);
-    const fromCompatibilityEvent = appendPrinterDeviceTelemetryHistory(fromDeviceEvent, sample, now);
+    expect(next['machine-a']).toHaveLength(1);
+    expect(next['machine-b']).toHaveLength(1);
+    expect(next['machine-a'][0].memVal).toBe(20);
+    expect(next['machine-b'][0].memVal).toBe(42.5);
+    expect(next['machine-a'][0].machineId).toBe('machine-a');
+  });
 
-    expect(fromDeviceEvent).toHaveLength(1);
-    expect(fromCompatibilityEvent).toBe(fromDeviceEvent);
+  it('records one host sample for a three-printer sweep within the same second', () => {
+    const now = new Date('2026-12-02T00:00:05.000Z');
+    const epson = appendKioskTelemetryHistory({}, sample('machine-a', '2026-12-02T00:00:04.100Z', '42.50%', 'epson'), now);
+    const hp = appendKioskTelemetryHistory(epson, sample('machine-a', '2026-12-02T00:00:04.300Z', '42.50%', 'hp'), now);
+    const canon = appendKioskTelemetryHistory(hp, sample('machine-a', '2026-12-02T00:00:04.700Z', '42.50%', 'canon'), now);
+
+    expect(epson['machine-a']).toHaveLength(1);
+    expect(hp).toBe(epson);
+    expect(canon).toBe(epson);
+    expect(canon['machine-a'][0]).not.toHaveProperty('printerName');
+    expect(canon['machine-a'][0].telemetry.memoryUsage).toBe('42.50%');
+  });
+
+  it('rejects out-of-order samples per machine without blocking another machine', () => {
+    const now = new Date('2026-12-02T00:00:05.000Z');
+    const first = appendKioskTelemetryHistory({}, sample('machine-a', '2026-12-02T00:00:04.100Z', '20.00%'), now);
+    const stale = appendKioskTelemetryHistory(first, sample('machine-a', '2026-12-02T00:00:03.900Z', '99.00%'), now);
+    const otherMachine = appendKioskTelemetryHistory(stale, sample('machine-b', '2026-12-02T00:00:03.900Z', '55.00%'), now);
+
+    expect(stale).toBe(first);
+    expect(otherMachine['machine-a']).toHaveLength(1);
+    expect(otherMachine['machine-b']).toHaveLength(1);
+  });
+
+  it('deduplicates the same host sample received from all three socket event names', () => {
+    const now = new Date('2026-12-02T00:00:05.000Z');
+    const statusUpdate = sample('machine-a', '2026-12-02T00:00:04.000Z', '42.50%', 'epson');
+    const deviceStatusUpdate = sample('machine-a', '2026-12-02T00:00:04.000Z', '42.50%', 'hp');
+    const kioskTelemetry = sample('machine-a', '2026-12-02T00:00:04.000Z', '42.50%', 'canon');
+
+    const first = appendKioskTelemetryHistory({}, statusUpdate, now);
+    const second = appendKioskTelemetryHistory(first, deviceStatusUpdate, now);
+    const third = appendKioskTelemetryHistory(second, kioskTelemetry, now);
+
+    expect(first['machine-a']).toHaveLength(1);
+    expect(second).toBe(first);
+    expect(third).toBe(first);
+  });
+
+  it('ignores missing machine identity and non-telemetry events', () => {
+    const previous = {};
+    expect(appendKioskTelemetryHistory(previous, sample('', '2026-12-02T00:00:04.000Z', '42.50%'), new Date())).toBe(previous);
+    expect(appendKioskTelemetryHistory(previous, { machineId: 'machine-a' }, new Date())).toBe(previous);
   });
 });

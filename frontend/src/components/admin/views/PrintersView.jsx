@@ -57,7 +57,7 @@ const extractErrorMessage = (err, fallback = 'An unexpected error occurred') => 
 
 export const PrintersView = ({
   machines = [],
-  telemetryHistory = [],
+  telemetryByMachine = {},
   printerStatus,
   currentUser,
   printerDeviceStatuses = {},
@@ -1061,7 +1061,7 @@ export const PrintersView = ({
       </div>
 
       {/* Telemetry Realtime Graph */}
-      <TelemetryDashboard history={telemetryHistory} />
+      <TelemetryDashboard machines={machines} historyByMachine={telemetryByMachine} />
 
       {/* MACHINE PROVISIONING */}
       {isProvisionOpen && currentUser?.role === 'SUPERADMIN' && (
