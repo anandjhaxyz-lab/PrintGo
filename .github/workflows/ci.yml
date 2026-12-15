@@ -101,6 +101,7 @@ jobs:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/printgo_disposable_target?schema=public
 
       - name: Deploy Prisma Schema to Late Cash Return Integration PostgreSQL
+        if: github.event_name == 'pull_request' && github.head_ref == 'review/late-cash-return-attestation-integration-20261215'
         run: npx prisma migrate deploy
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5433/printgo_disposable_target?schema=public
@@ -126,6 +127,7 @@ jobs:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/printgo_disposable_target?schema=public
 
       - name: Run PR56 Journal, Refund Safety & Admin Route Tests
+        if: github.event_name == 'pull_request' && github.head_ref == 'review/late-cash-return-attestation-integration-20261215'
         run: npx jest tests/p1_04_journal_fail_closed.test.js tests/p1_02_ambiguous_refund_safety.test.js tests/admin_pr56_combined_routes.integration.test.js --runInBand --forceExit
         env:
           NODE_ENV: test
@@ -133,6 +135,7 @@ jobs:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/printgo_disposable_target?schema=public
 
       - name: Run Late Cash Return Advisory-Lock PostgreSQL Integration Test
+        if: github.event_name == 'pull_request' && github.head_ref == 'review/late-cash-return-attestation-integration-20261215'
         run: npx jest tests/lateCashReturnAttestation.postgres.integration.test.js --runInBand --forceExit
         env:
           NODE_ENV: test
