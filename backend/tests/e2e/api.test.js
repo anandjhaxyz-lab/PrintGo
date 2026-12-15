@@ -9,7 +9,7 @@ const { errorHandler } = require('../../src/middlewares/error');
 const app = express();
 app.use(express.json());
 
-// Mock session/auth middlewares for the purpose of the test
+// Mock session/auth middlewares for the purpose of the admin route test.
 jest.mock('../../src/middlewares/auth', () => ({
   protect: (req, res, next) => {
     req.user = { id: 1, role: 'SUPERADMIN' };
@@ -23,11 +23,29 @@ app.use('/api/auth', authRoutes);
 app.use(errorHandler);
 
 describe('E2E API Tests', () => {
+  let testMachine;
+
   beforeAll(async () => {
-    // Optionally seed a test database here
+    // Use a synthetic active Machine in the test database. The route must
+    // not create a customer session without a valid printer-owning Machine.
+    testMachine = await prisma.machine.create({
+      data: {
+        machineKey: 'p1-api-test-' + require('crypto').randomUUID(),
+        name: 'Synthetic P1 API Test Machine',
+        status: 'ACTIVE'
+      }
+    });
   });
 
   afterAll(async () => {
+    if (testMachine) {
+      await prisma.session.deleteMany({
+        where: { machineId: testMachine.id }
+      });
+      await prisma.machine.delete({
+        where: { id: testMachine.id }
+      });
+    }
     await prisma.$disconnect();
   });
 
@@ -39,16 +57,15 @@ describe('E2E API Tests', () => {
     expect(res.body.data).toHaveProperty('totalMachines');
   });
 
-  it('POST /api/auth/session/create should not leak tempMachineKeyForSetup', async () => {
+  it('POST /api/auth/session/create requires an active machine and does not leak setup secrets', async () => {
     const res = await request(app)
       .post('/api/auth/session/create')
-      .send({});
-      
-    // Should be successful and return session details
+      .send({ machineId: testMachine.id });
+
     expect(res.statusCode).toEqual(200);
     expect(res.body.success).toBeTruthy();
-    
-    // P0 Security Fix Verification
+    expect(res.body.sessionCode).toBeTruthy();
+    expect(res.body.sessionToken).toBeTruthy();
     expect(res.body).not.toHaveProperty('tempMachineKeyForSetup');
   });
 });
