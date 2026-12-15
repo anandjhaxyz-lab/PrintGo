@@ -36,6 +36,7 @@ on:
       - fix/staging-agent-handshake-compat
       - fix/p1-production-blockers
       - fix/production-agent-socket-diagnostics
+      - feature/staging-cash-return-evidence-20261213
 
 jobs:
   # =========================================================================
@@ -54,6 +55,19 @@ jobs:
           POSTGRES_DB: printgo_disposable_target
         ports:
           - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+      postgres-attestation:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: printgo_disposable_target
+        ports:
+          - 5433:5432
         options: >-
           --health-cmd pg_isready
           --health-interval 5s
@@ -86,6 +100,11 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/printgo_disposable_target?schema=public
 
+      - name: Deploy Prisma Schema to Late Cash Return Integration PostgreSQL
+        run: npx prisma migrate deploy
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5433/printgo_disposable_target?schema=public
+
       - name: Verify Phase 1 Multi-Printer Legacy Backfill
         run: psql "$MIGRATION_TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f tests/sql/multi_printer_phase1_backfill.test.sql
         env:
@@ -105,6 +124,20 @@ jobs:
           NODE_ENV: test
           JWT_SECRET: test_jwt_secret_ci_2026
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/printgo_disposable_target?schema=public
+
+      - name: Run PR56 Journal, Refund Safety & Admin Route Tests
+        run: npx jest tests/p1_04_journal_fail_closed.test.js tests/p1_02_ambiguous_refund_safety.test.js tests/admin_pr56_combined_routes.integration.test.js --runInBand --forceExit
+        env:
+          NODE_ENV: test
+          JWT_SECRET: test_jwt_secret_ci_2026
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/printgo_disposable_target?schema=public
+
+      - name: Run Late Cash Return Advisory-Lock PostgreSQL Integration Test
+        run: npx jest tests/lateCashReturnAttestation.postgres.integration.test.js --runInBand --forceExit
+        env:
+          NODE_ENV: test
+          JWT_SECRET: test_jwt_secret_ci_2026
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5433/printgo_disposable_target?schema=public
 
       - name: Run Queue Failure Injection & Recovery Suite (Isolated PostgreSQL)
         run: node tests/queue_failure_injection.test.js
