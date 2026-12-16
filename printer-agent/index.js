@@ -52,6 +52,15 @@ if (require.main === module) {
     catch (releaseError) { console.error('CRITICAL: lifecycle lock release failed: ' + releaseError.message); }
   });
 }
+// Runtime only loads and validates provisioned E2EE keys; it never generates them.
+const keysDir = path.join(__dirname, 'keys');
+const { loadAgentRsaKeyPair } = require('./src/agentRsaKeyPair');
+const freshProvisioningStatePath = path.join(__dirname, 'data', '.fresh_provisioning_in_progress');
+if (fs.existsSync(freshProvisioningStatePath)) {
+  throw new Error('Agent startup blocked: fresh provisioning is incomplete. Run the explicit recovery procedure before starting the Agent.');
+}
+const { publicKeyPem, privateKeyPem } = loadAgentRsaKeyPair({ keysDir });
+console.log('Existing Agent RSA keypair validated and loaded.');
 const journal = new JobJournal();
 if (journal.isCorrupted || !journal.secret) {
   console.error(`🚨 CRITICAL: Journal integrity / security context check failed: ${journal.corruptionReason || 'Missing secret'}`);
@@ -166,31 +175,6 @@ socket.io?.on?.('reconnect_error', (error) => {
 socket.io?.on?.('reconnect', (attempt) => {
   console.info(`[SOCKET_DIAG] Reconnected (connectionId=${agentConnectionId}, attempt=${Number(attempt) || 0}).`);
 });
-
-// Persistent RSA Keypair for E2EE across restarts
-const keysDir = path.join(__dirname, 'keys');
-if (!fs.existsSync(keysDir)) fs.mkdirSync(keysDir, { recursive: true });
-
-const pubKeyPath = path.join(keysDir, 'public.pem');
-const privKeyPath = path.join(keysDir, 'private.pem');
-
-let publicKeyPem;
-let privateKeyPem;
-
-if (fs.existsSync(pubKeyPath) && fs.existsSync(privKeyPath)) {
-  console.log('🔐 Loading existing RSA Keypair for E2EE...');
-  publicKeyPem = fs.readFileSync(pubKeyPath, 'utf8');
-  privateKeyPem = fs.readFileSync(privKeyPath, 'utf8');
-  console.log('✅ Keys loaded from disk.');
-} else {
-  console.log('🔐 Generating persistent RSA-OAEP Keypair for End-to-End Encryption...');
-  const rsaKeypair = forge.pki.rsa.generateKeyPair({ bits: 2048, e: 0x10001 });
-  publicKeyPem = forge.pki.publicKeyToPem(rsaKeypair.publicKey);
-  privateKeyPem = forge.pki.privateKeyToPem(rsaKeypair.privateKey);
-  fs.writeFileSync(pubKeyPath, publicKeyPem, 'utf8');
-  fs.writeFileSync(privKeyPath, privateKeyPem, 'utf8');
-  console.log('✅ New persistent keys generated and saved to disk.');
-}
 
 const spoolerMonitor = new SpoolerMonitor({ execFile, printerName: PRINTER_NAME, journal });
 const printerDeviceQueue = new PrinterDeviceQueue();

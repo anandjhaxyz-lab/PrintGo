@@ -71,6 +71,7 @@ class JobJournal {
     this.expectedSid = options.expectedSid || null;
     this.dpapiProvider = options.dpapiProvider || null;
     this.provisioningInstallationId = options.installationId || null;
+    this.resumeFreshProvisioning = !!options.resumeFreshProvisioning;
 
     this.ensureDir();
     this.cleanupTempFiles();
@@ -214,6 +215,41 @@ class JobJournal {
       }
 
       if (!journalExists) {
+        if (this.resumeFreshProvisioning && this.isProvisioning) {
+          if (!this.provisioningInstallationId) {
+            this.isCorrupted = true;
+            this.corruptionReason = 'Interrupted fresh provisioning recovery requires a validated installationId.';
+            return {};
+          }
+          if (fs.existsSync(this.markerPath)) {
+            try {
+              this.installationInfo = JSON.parse(fs.readFileSync(this.markerPath, 'utf8'));
+            } catch {
+              this.isCorrupted = true;
+              this.corruptionReason = 'Interrupted fresh provisioning marker is unreadable.';
+              return {};
+            }
+            if (this.installationInfo?.installationId !== this.provisioningInstallationId) {
+              this.isCorrupted = true;
+              this.corruptionReason = 'Interrupted fresh provisioning marker identity does not match the validated recovery identity.';
+              return {};
+            }
+          } else {
+            const dataDir = path.dirname(this.filePath);
+            if (
+              fs.existsSync(this.secretPath) ||
+              fs.existsSync(path.join(dataDir, '.installation_key.enc')) ||
+              fs.existsSync(path.join(dataDir, 'installation_key.pub'))
+            ) {
+              this.isCorrupted = true;
+              this.corruptionReason = 'Interrupted fresh provisioning has security artifacts without its installation marker.';
+              return {};
+            }
+            this.writeMarker({ installationId: this.provisioningInstallationId });
+          }
+          return {};
+        }
+
         if (isExisting && !this.forceReprovision) {
           // FAIL CLOSED: Existing installation detected whose journal was lost or deleted!
           // Standard provisioning (even if accidentally enabled in env) cannot overwrite

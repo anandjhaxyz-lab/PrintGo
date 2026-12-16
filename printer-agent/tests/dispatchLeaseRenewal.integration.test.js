@@ -4,6 +4,12 @@ describe('Dispatch lease renewal integration safety', () => {
   const path = require('path');
   const fs = require('fs');
   const os = require('os');
+  const testCrypto = require('crypto');
+  const testKeyPair = testCrypto.generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' }
+  });
 
   let listeners;
   let socket;
@@ -162,7 +168,8 @@ describe('Dispatch lease renewal integration safety', () => {
 
     jest.spyOn(os, 'platform').mockReturnValue('win32');
 
-    jest.spyOn(fs, 'existsSync').mockReturnValue(true);
+    const freshProvisioningStatePath = path.join(__dirname, '..', 'data', '.fresh_provisioning_in_progress');
+    jest.spyOn(fs, 'existsSync').mockImplementation((filePath) => filePath !== freshProvisioningStatePath);
     const originalReadFileSync = fs.readFileSync.bind(fs);
     jest.spyOn(fs, 'readFileSync').mockImplementation((filePath, ...args) => {
       if (
@@ -170,8 +177,8 @@ describe('Dispatch lease renewal integration safety', () => {
         filePath === path.join(__dirname, '..', 'keys', 'private.pem')
       ) {
         return filePath.endsWith('public.pem')
-          ? '-----BEGIN PUBLIC KEY-----\nintegration-test-public-key\n-----END PUBLIC KEY-----'
-          : '-----BEGIN PRIVATE KEY-----\nintegration-test-private-key\n-----END PRIVATE KEY-----';
+          ? testKeyPair.publicKey
+          : testKeyPair.privateKey;
       }
       return originalReadFileSync(filePath, ...args);
     });

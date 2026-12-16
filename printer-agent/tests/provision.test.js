@@ -46,6 +46,7 @@ describe('Printer Agent Provisioning & Lifecycle Matrix', () => {
     if (fs.existsSync(sandboxDir)) {
       fs.rmSync(sandboxDir, { recursive: true, force: true });
     }
+    jest.restoreAllMocks();
   });
 
   // 1. Genuine fresh installation
@@ -55,6 +56,11 @@ describe('Printer Agent Provisioning & Lifecycle Matrix', () => {
     expect(res.code).toBe('FRESH_PROVISIONED');
     expect(fs.existsSync(markerPath)).toBe(true);
     expect(fs.existsSync(journalPath)).toBe(true);
+    expect(fs.existsSync(path.join(dataDir, '.fresh_provisioning_in_progress'))).toBe(false);
+    const rsaKeys = require('../src/agentRsaKeyPair').loadAgentRsaKeyPair({ keysDir });
+    expect(rsaKeys.created).toBe(false);
+    expect(fs.existsSync(path.join(keysDir, 'public.pem'))).toBe(true);
+    expect(fs.existsSync(path.join(keysDir, 'private.pem'))).toBe(true);
 
     const marker = JSON.parse(fs.readFileSync(markerPath, 'utf8'));
     expect(marker.installationId).toBeDefined();
@@ -66,6 +72,201 @@ describe('Printer Agent Provisioning & Lifecycle Matrix', () => {
     expect(journal.jobs).toEqual({});
   });
 
+  test('Fresh-only RSA provisioning refuses to recreate a missing key on an existing installation', () => {
+    const initial = runProvisioningForTest({ dataDir, keysDir, checkKeys: false });
+    expect(initial.success).toBe(true);
+    const publicKeyPath = path.join(keysDir, 'public.pem');
+    const privateKeyPath = path.join(keysDir, 'private.pem');
+    const privateBefore = fs.readFileSync(privateKeyPath);
+    fs.unlinkSync(publicKeyPath);
+
+    const retry = runProvisioningForTest({ dataDir, keysDir, checkKeys: false });
+    expect(retry.success).toBe(false);
+    expect(retry.code).toBe('ALREADY_PROVISIONED');
+    expect(fs.existsSync(publicKeyPath)).toBe(false);
+    expect(fs.readFileSync(privateKeyPath).equals(privateBefore)).toBe(true);
+  });
+  test('Fresh provisioning failure after RSA creation preserves keys and blocks unsafe retry', () => {
+    const journalSecretModule = require('../src/journalSecret');
+    const publicKeyPath = path.join(keysDir, 'public.pem');
+    const privateKeyPath = path.join(keysDir, 'private.pem');
+    const secretPath = path.join(dataDir, '.journal_secret');
+    const injectSecretFailure = jest.spyOn(journalSecretModule, 'provisionSecret')
+      .mockImplementation(() => { throw new Error('INJECTED_SECRET_FAILURE'); });
+
+    const failed = runProvisioningForTest({ dataDir, keysDir });
+    expect(injectSecretFailure).toHaveBeenCalledTimes(1);
+    expect(failed.success).toBe(false);
+    expect(failed.code).toBe('PROVISION_FAILED');
+    expect(fs.existsSync(publicKeyPath)).toBe(true);
+    expect(fs.existsSync(privateKeyPath)).toBe(true);
+    expect(fs.existsSync(markerPath)).toBe(true);
+    expect(fs.existsSync(secretPath)).toBe(false);
+    expect(fs.existsSync(journalPath)).toBe(false);
+    const statePath = path.join(dataDir, '.fresh_provisioning_in_progress');
+    expect(fs.existsSync(statePath)).toBe(true);
+
+    const publicBefore = fs.readFileSync(publicKeyPath);
+    const privateBefore = fs.readFileSync(privateKeyPath);
+    const retry = runProvisioningForTest({ dataDir, keysDir });
+    expect(retry.code).toBe('EXISTING_INSTALL_MISSING_JOURNAL');
+    expect(fs.readFileSync(publicKeyPath).equals(publicBefore)).toBe(true);
+    expect(fs.readFileSync(privateKeyPath).equals(privateBefore)).toBe(true);
+
+    injectSecretFailure.mockRestore();
+    const resumed = runProvisioningForTest({ dataDir, keysDir, args: ['--resume-fresh-provisioning'] });
+    expect(resumed.success).toBe(true);
+    expect(resumed.code).toBe('FRESH_PROVISIONING_RESUMED');
+    expect(fs.existsSync(statePath)).toBe(false);
+    expect(fs.readFileSync(publicKeyPath).equals(publicBefore)).toBe(true);
+    expect(fs.readFileSync(privateKeyPath).equals(privateBefore)).toBe(true);
+  });
+
+  test('Fresh provisioning failure during installation identity key step preserves RSA identity', () => {
+    const installationKeyModule = require('../src/installationKey');
+    const publicKeyPath = path.join(keysDir, 'public.pem');
+    const privateKeyPath = path.join(keysDir, 'private.pem');
+    const injectInstallationKeyFailure = jest.spyOn(installationKeyModule, 'provisionInstallationKey')
+      .mockImplementation(() => { throw new Error('INJECTED_INSTALLATION_KEY_FAILURE'); });
+
+    const failed = runProvisioningForTest({ dataDir, keysDir });
+    expect(injectInstallationKeyFailure).toHaveBeenCalledTimes(1);
+    expect(failed.success).toBe(false);
+    expect(failed.code).toBe('PROVISION_FAILED');
+    expect(fs.existsSync(publicKeyPath)).toBe(true);
+    expect(fs.existsSync(privateKeyPath)).toBe(true);
+    expect(fs.existsSync(markerPath)).toBe(true);
+    expect(fs.existsSync(path.join(dataDir, '.journal_secret'))).toBe(true);
+    expect(fs.existsSync(journalPath)).toBe(false);
+    const statePath = path.join(dataDir, '.fresh_provisioning_in_progress');
+    expect(fs.existsSync(statePath)).toBe(true);
+
+    const publicBefore = fs.readFileSync(publicKeyPath);
+    const privateBefore = fs.readFileSync(privateKeyPath);
+    const retry = runProvisioningForTest({ dataDir, keysDir });
+    expect(retry.code).toBe('EXISTING_INSTALL_MISSING_JOURNAL');
+    expect(fs.readFileSync(publicKeyPath).equals(publicBefore)).toBe(true);
+    expect(fs.readFileSync(privateKeyPath).equals(privateBefore)).toBe(true);
+
+    jest.restoreAllMocks();
+    const resumed = runProvisioningForTest({ dataDir, keysDir, args: ['--resume-fresh-provisioning'] });
+    expect(resumed.success).toBe(true);
+    expect(resumed.code).toBe('FRESH_PROVISIONING_RESUMED');
+    expect(fs.existsSync(statePath)).toBe(false);
+    expect(fs.readFileSync(publicKeyPath).equals(publicBefore)).toBe(true);
+    expect(fs.readFileSync(privateKeyPath).equals(privateBefore)).toBe(true);
+  });
+
+  test('Fresh provisioning journal persistence failure preserves RSA identity and fails closed on retry', () => {
+    const installationKeyModule = require('../src/installationKey');
+    const publicKeyPath = path.join(keysDir, 'public.pem');
+    const privateKeyPath = path.join(keysDir, 'private.pem');
+    jest.spyOn(installationKeyModule, 'provisionInstallationKey').mockReturnValue({ success: true });
+    jest.spyOn(JobJournal.prototype, 'save').mockImplementation(() => {
+      throw new Error('INJECTED_JOURNAL_SAVE_FAILURE');
+    });
+
+    expect(() => runProvisioningForTest({ dataDir, keysDir })).toThrow('INJECTED_JOURNAL_SAVE_FAILURE');
+    expect(fs.existsSync(publicKeyPath)).toBe(true);
+    expect(fs.existsSync(privateKeyPath)).toBe(true);
+    expect(fs.existsSync(markerPath)).toBe(true);
+    expect(fs.existsSync(path.join(dataDir, '.journal_secret'))).toBe(true);
+    expect(fs.existsSync(journalPath)).toBe(false);
+    const statePath = path.join(dataDir, '.fresh_provisioning_in_progress');
+    expect(fs.existsSync(statePath)).toBe(true);
+
+    const publicBefore = fs.readFileSync(publicKeyPath);
+    const privateBefore = fs.readFileSync(privateKeyPath);
+    const retry = runProvisioningForTest({ dataDir, keysDir });
+    expect(retry.code).toBe('EXISTING_INSTALL_MISSING_JOURNAL');
+    expect(fs.readFileSync(publicKeyPath).equals(publicBefore)).toBe(true);
+    expect(fs.readFileSync(privateKeyPath).equals(privateBefore)).toBe(true);
+
+    jest.restoreAllMocks();
+    const resumed = runProvisioningForTest({ dataDir, keysDir, args: ['--resume-fresh-provisioning'] });
+    expect(resumed.success).toBe(true);
+    expect(resumed.code).toBe('FRESH_PROVISIONING_RESUMED');
+    expect(fs.existsSync(statePath)).toBe(false);
+    expect(fs.readFileSync(publicKeyPath).equals(publicBefore)).toBe(true);
+    expect(fs.readFileSync(privateKeyPath).equals(privateBefore)).toBe(true);
+  });
+  test('Resume refuses an existing installation without a signed in-progress marker', () => {
+    fs.writeFileSync(markerPath, JSON.stringify({ installationId: 'existing-customer-install' }));
+    fs.writeFileSync(journalPath, JSON.stringify({
+      version: 2,
+      jobs: { existing_job: { jobId: 'existing_job', state: 'RECEIVED' } }
+    }));
+
+    const before = fs.readFileSync(journalPath);
+    const result = runProvisioningForTest({
+      dataDir,
+      keysDir,
+      args: ['--resume-fresh-provisioning']
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.code).toBe('FRESH_PROVISIONING_RESUME_FAILED');
+    expect(fs.readFileSync(journalPath).equals(before)).toBe(true);
+    expect(fs.existsSync(path.join(keysDir, 'public.pem'))).toBe(false);
+    expect(fs.existsSync(path.join(keysDir, 'private.pem'))).toBe(false);
+  });
+  test('Recovery refuses a tampered fresh-provisioning integrity marker without changing keys', () => {
+    const journalSecretModule = require('../src/journalSecret');
+    const injection = jest.spyOn(journalSecretModule, 'provisionSecret')
+      .mockImplementation(() => { throw new Error('INJECTED_SECRET_FAILURE'); });
+    const failed = runProvisioningForTest({ dataDir, keysDir });
+    expect(failed.success).toBe(false);
+    injection.mockRestore();
+
+    const publicKeyPath = path.join(keysDir, 'public.pem');
+    const privateKeyPath = path.join(keysDir, 'private.pem');
+    const statePath = path.join(dataDir, '.fresh_provisioning_in_progress');
+    const publicBefore = fs.readFileSync(publicKeyPath);
+    const privateBefore = fs.readFileSync(privateKeyPath);
+    const record = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+    record.signature = '0'.repeat(64);
+    fs.writeFileSync(statePath, JSON.stringify(record));
+
+    const resumed = runProvisioningForTest({ dataDir, keysDir, args: ['--resume-fresh-provisioning'] });
+    expect(resumed.success).toBe(false);
+    expect(resumed.code).toBe('FRESH_PROVISIONING_RESUME_FAILED');
+    expect(fs.existsSync(statePath)).toBe(true);
+    expect(fs.readFileSync(publicKeyPath).equals(publicBefore)).toBe(true);
+    expect(fs.readFileSync(privateKeyPath).equals(privateBefore)).toBe(true);
+  });
+
+  test('Recovery refuses a partial installation identity keypair without deleting or replacing it', () => {
+    const installationKeyModule = require('../src/installationKey');
+    const privateIdentityPath = path.join(dataDir, '.installation_key.enc');
+    const publicIdentityPath = path.join(dataDir, 'installation_key.pub');
+    const partialBytes = Buffer.from('intentionally partial test artifact');
+    const injection = jest.spyOn(installationKeyModule, 'provisionInstallationKey')
+      .mockImplementation((options) => {
+        fs.writeFileSync(options.privateKeyPath, partialBytes);
+        throw new Error('INJECTED_PARTIAL_INSTALLATION_KEYPAIR');
+      });
+
+    const failed = runProvisioningForTest({ dataDir, keysDir });
+    expect(failed.success).toBe(false);
+    expect(fs.readFileSync(privateIdentityPath).equals(partialBytes)).toBe(true);
+    expect(fs.existsSync(publicIdentityPath)).toBe(false);
+    injection.mockRestore();
+
+    const privateBefore = fs.readFileSync(privateIdentityPath);
+    const publicRsaPath = path.join(keysDir, 'public.pem');
+    const privateRsaPath = path.join(keysDir, 'private.pem');
+    const publicRsaBefore = fs.readFileSync(publicRsaPath);
+    const privateRsaBefore = fs.readFileSync(privateRsaPath);
+
+    const resumed = runProvisioningForTest({ dataDir, keysDir, args: ['--resume-fresh-provisioning'] });
+    expect(resumed.success).toBe(false);
+    expect(resumed.code).toBe('FRESH_PROVISIONING_RESUME_FAILED');
+    expect(fs.readFileSync(privateIdentityPath).equals(privateBefore)).toBe(true);
+    expect(fs.existsSync(publicIdentityPath)).toBe(false);
+    expect(fs.readFileSync(publicRsaPath).equals(publicRsaBefore)).toBe(true);
+    expect(fs.readFileSync(privateRsaPath).equals(privateRsaBefore)).toBe(true);
+    expect(fs.existsSync(path.join(dataDir, '.fresh_provisioning_in_progress'))).toBe(true);
+  });
   test('Provisioning refuses while the Agent owns the shared lifecycle lock', () => {
     const { acquireAgentLifecycleLock } = require('../src/agentLifecycleLock');
     const lockPath = path.join(dataDir, '.agent_lifecycle.lock');
@@ -83,7 +284,6 @@ describe('Printer Agent Provisioning & Lifecycle Matrix', () => {
     expect(retry.success).toBe(true);
     expect(retry.code).toBe('FRESH_PROVISIONED');
   });
-
   // 2. Existing machine with missing marker
   test('2. Existing machine with missing marker refuses normal provisioning and protects data', () => {
     // Journal exists with history, but marker was lost/deleted
