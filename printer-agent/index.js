@@ -176,10 +176,15 @@ let registeredMachineId = null;
 let fleetProtocolAccepted = false;
 let fleetManager = null;
 let latestRegistryIssuedAt = 0;
+let highestRegistryIssuedAtSeen = 0;
+let registryConnectionGeneration = 0;
+let registryResponseSequence = 0;
 let pendingRegistryRefresh = null;
 
 const disposeCurrentFleetManager = () => {
-  if (fleetManager && typeof fleetManager.cancelPendingStatusChecks === 'function') {
+  if (fleetManager && typeof fleetManager.dispose === 'function') {
+    fleetManager.dispose();
+  } else if (fleetManager && typeof fleetManager.cancelPendingStatusChecks === 'function') {
     fleetManager.cancelPendingStatusChecks();
   }
 };
@@ -223,8 +228,11 @@ const requestLatestPrinterRegistry = () => {
   pendingRegistryRefresh = pending;
   console.info('[REGISTRY] Refresh requested (timeoutMs=15000).');
   pending.timeoutId = setTimeout(() => {
+    if (pendingRegistryRefresh?.requestId !== requestId) return;
     const elapsedMs = Date.now() - pending.startedAt;
     console.warn(`[REGISTRY] Refresh timed out (elapsedMs=${elapsedMs}, timeoutMs=15000).`);
+    // Invalidate a matching response that arrived but is still waiting on discovery.
+    registryResponseSequence += 1;
     settleRegistryRefresh(requestId, false, {
       code: 'REGISTRY_REFRESH_TIMEOUT',
       message: 'The backend did not complete a fresh PrinterDevice registry sync within 15 seconds.'
@@ -239,6 +247,9 @@ socket.on('connect', () => {
   socket.io?.engine?.once('upgrade', (transport) => {
     console.info('[SOCKET] Transport upgraded to ' + (transport?.name || 'unknown') + '.');
   });
+  registryConnectionGeneration += 1;
+  registryResponseSequence += 1;
+  highestRegistryIssuedAtSeen = 0;
   disposeCurrentFleetManager();
   console.log(`✅ Connected to cloud backend! (Socket ID: ${socket.id})`);
   fleetProtocolAccepted = false;
@@ -299,6 +310,10 @@ socket.on('printer_agent_hello_ack', (ack) => {
 });
 
 socket.on('printer_device_registry', async (payload) => {
+  const responseConnectionGeneration = registryConnectionGeneration;
+  let responseSequence = null;
+  let registryIssuedAt = NaN;
+  let nextFleetManager = null;
   const requestId = typeof payload?.requestId === 'string' ? payload.requestId : null;
   const matchingPending = requestId && pendingRegistryRefresh?.requestId === requestId
     ? pendingRegistryRefresh
@@ -307,6 +322,10 @@ socket.on('printer_device_registry', async (payload) => {
   const responseElapsedMs = registryRequestStartedAt === null ? null : Date.now() - registryRequestStartedAt;
   const responseDeviceCount = Array.isArray(payload?.devices) ? payload.devices.length : 'invalid';
   console.info(`[REGISTRY] Response received (matchedRequest=${Boolean(matchingPending)}, elapsedMs=${responseElapsedMs ?? 'n/a'}, deviceCount=${responseDeviceCount}).`);
+  if (requestId && !matchingPending) {
+    console.warn('[REGISTRY] Ignoring a late response for a request that is no longer pending.');
+    return;
+  }
   if (!fleetProtocolAccepted) {
     console.warn('⚠️ Ignoring PrinterDevice registry because multi-printer capability was not negotiated.');
     if (requestId) settleRegistryRefresh(requestId, false, { code: 'AGENT_PROTOCOL_NOT_NEGOTIATED' });
@@ -314,18 +333,43 @@ socket.on('printer_device_registry', async (payload) => {
   }
 
   try {
-    const registryIssuedAt = Date.parse(payload?.issuedAt);
+    registryIssuedAt = Date.parse(payload?.issuedAt);
     if (!Number.isFinite(registryIssuedAt)) {
       throw new Error('Backend PrinterDevice registry is missing a valid issuedAt timestamp.');
     }
+    if (registryIssuedAt < highestRegistryIssuedAtSeen) {
+      if (requestId) {
+        settleRegistryRefresh(requestId, true, {
+          machineId: registeredMachineId,
+          deviceCount: responseDeviceCount,
+          superseded: true
+        });
+      }
+      return;
+    }
+    highestRegistryIssuedAtSeen = registryIssuedAt;
+    responseSequence = ++registryResponseSequence;
     const devices = validatePrinterDeviceRegistry(payload, registeredMachineId);
     const discoveryOptions = {
       execFile,
       timeoutMs: normalizeDiscoveryTimeoutMs(process.env.DISCOVERY_TIMEOUT_MS)
     };
     const discoveredPrinters = await discoverWindowsPrinters(discoveryOptions);
+    if (
+      responseConnectionGeneration !== registryConnectionGeneration ||
+      responseSequence !== registryResponseSequence
+    ) {
+      if (requestId) {
+        settleRegistryRefresh(requestId, true, {
+          machineId: registeredMachineId,
+          deviceCount: devices.length,
+          superseded: true
+        });
+      }
+      return;
+    }
 
-    const nextFleetManager = new PrinterFleetManager({
+    nextFleetManager = new PrinterFleetManager({
       maxDevices: 10,
       journal,
       discoverPrinters: async () => discoveredPrinters,
@@ -339,9 +383,15 @@ socket.on('printer_device_registry', async (payload) => {
     });
 
     const fleet = await nextFleetManager.refresh();
-    // Connect-time and print-time registry responses can overlap. Never let an
-    // older response overwrite a newer approved-device snapshot.
-    if (registryIssuedAt < latestRegistryIssuedAt) {
+    // A newer response or socket generation may have superseded this async build.
+    // Dispose its unpublished monitors instead of leaking them or replacing the current fleet.
+    const responseIsCurrent =
+      responseConnectionGeneration === registryConnectionGeneration &&
+      responseSequence === registryResponseSequence &&
+      registryIssuedAt >= highestRegistryIssuedAtSeen &&
+      registryIssuedAt >= latestRegistryIssuedAt;
+    if (!responseIsCurrent) {
+      nextFleetManager.dispose();
       if (requestId) {
         settleRegistryRefresh(requestId, true, {
           machineId: registeredMachineId,
@@ -395,8 +445,15 @@ socket.on('printer_device_registry', async (payload) => {
       });
     }
   } catch (error) {
-    // Fail closed: a bad registry or Windows inventory cannot enable a printer.
-    if (!Number.isFinite(Date.parse(payload?.issuedAt)) || Date.parse(payload.issuedAt) >= latestRegistryIssuedAt) {
+    if (nextFleetManager && typeof nextFleetManager.dispose === 'function') {
+      nextFleetManager.dispose();
+    }
+    // A failed older response must not dispose a newer, successfully published fleet.
+    const responseIsCurrent =
+      responseConnectionGeneration === registryConnectionGeneration &&
+      (responseSequence === null || responseSequence === registryResponseSequence);
+    if (responseIsCurrent && (!Number.isFinite(registryIssuedAt) || registryIssuedAt >= latestRegistryIssuedAt)) {
+      // Fail closed: a bad current registry or Windows inventory cannot enable a printer.
       disposeCurrentFleetManager();
       fleetManager = null;
     }
@@ -416,6 +473,11 @@ socket.on('printer_device_registry_error', (payload) => {
   const matchingPending = payload?.requestId && pendingRegistryRefresh?.requestId === payload.requestId
     ? pendingRegistryRefresh
     : null;
+  if (payload?.requestId && !matchingPending) {
+    console.warn('[REGISTRY] Ignoring an error for a request that is no longer pending.');
+    return;
+  }
+  if (matchingPending) registryResponseSequence += 1;
   const elapsedMs = matchingPending ? Date.now() - matchingPending.startedAt : null;
   console.warn(`[REGISTRY] Backend returned registry error (elapsedMs=${elapsedMs ?? 'n/a'}, code=${payload?.code || 'unknown'}).`);
   console.warn(`⚠️ PrinterDevice registry unavailable: ${payload?.message || payload?.code || 'unknown error'}`);
@@ -443,6 +505,8 @@ socket.on('machine_suspended', (data) => {
 
 socket.on('disconnect', (reason) => {
   console.warn(`[SOCKET] Disconnected (reason=${reason || 'unknown'}, reconnectEnabled=${socket.active ? 'yes' : 'no'}).`);
+  registryConnectionGeneration += 1;
+  registryResponseSequence += 1;
   fleetProtocolAccepted = false;
   disposeCurrentFleetManager();
   fleetManager = null;

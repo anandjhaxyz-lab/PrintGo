@@ -211,6 +211,16 @@ describe('Dispatch lease renewal integration safety', () => {
     return handler(payload);
   }
 
+  function deferred() {
+    let resolve;
+    let reject;
+    const promise = new Promise((resolvePromise, rejectPromise) => {
+      resolve = resolvePromise;
+      reject = rejectPromise;
+    });
+    return { promise, resolve, reject };
+  }
+
   test('marks driver handoff ambiguous when renewal previously failed, even after a later successful ACK', async () => {
     triggerSocketEvent('connect');
 
@@ -300,5 +310,188 @@ describe('Dispatch lease renewal integration safety', () => {
     expect(journalEntry).toBeNull();
     expect(mockWriteFile).toHaveBeenCalled();
     expect(mockUnlink).toHaveBeenCalled();
+  });
+
+  test('an older registry response that finishes discovery late cannot replace the newer fleet', async () => {
+    triggerSocketEvent('connect');
+    triggerSocketEvent('printer_agent_hello_ack', {
+      accepted: true,
+      supportsMultiPrinter: true,
+      protocolVersion: 1,
+      machineId: 'machine-integration-001',
+      maxPrinters: 10
+    });
+
+    const oldDiscovery = deferred();
+    mockDiscover
+      .mockImplementationOnce(() => oldDiscovery.promise)
+      .mockResolvedValueOnce([{
+        windowsPrinterName: 'New Queue',
+        driverName: 'Test Driver',
+        portName: 'USB002',
+        connectionType: 'USB',
+        workOffline: false,
+        printerStatus: 3,
+        extendedPrinterStatus: 2,
+        detectedErrorState: 0,
+        extendedDetectedErrorState: 0
+      }]);
+
+    const olderResponse = triggerSocketEvent('printer_device_registry', {
+      protocolVersion: 1,
+      machineId: 'machine-integration-001',
+      issuedAt: '2026-12-16T10:00:00.000Z',
+      devices: [{
+        id: 'old-device',
+        displayName: 'Old Queue',
+        windowsPrinterName: 'Old Queue',
+        status: 'ACTIVE',
+        approvedAt: '2026-01-01T00:00:00.000Z',
+        sortOrder: 1
+      }]
+    });
+
+    expect(mockDiscover).toHaveBeenCalledTimes(1);
+
+    await triggerSocketEvent('printer_device_registry', {
+      protocolVersion: 1,
+      machineId: 'machine-integration-001',
+      issuedAt: '2026-12-16T10:01:00.000Z',
+      devices: [{
+        id: 'new-device',
+        displayName: 'New Queue',
+        windowsPrinterName: 'New Queue',
+        status: 'ACTIVE',
+        approvedAt: '2026-01-01T00:00:00.000Z',
+        sortOrder: 1
+      }]
+    });
+
+    oldDiscovery.resolve([{
+      windowsPrinterName: 'Old Queue',
+      driverName: 'Test Driver',
+      portName: 'USB001',
+      connectionType: 'USB',
+      workOffline: false,
+      printerStatus: 3,
+      extendedPrinterStatus: 2,
+      detectedErrorState: 0,
+      extendedDetectedErrorState: 0
+    }]);
+    await olderResponse;
+
+    expect(agent.getFleetManager().listDevices().map((device) => device.id)).toEqual(['new-device']);
+    expect(agent.getFleetManager().getDiscoveredPrinters().map((printer) => printer.windowsPrinterName)).toEqual(['New Queue']);
+  });
+
+  test('a registry response that finishes discovery after refresh timeout cannot publish a fleet', async () => {
+    triggerSocketEvent('connect');
+    triggerSocketEvent('printer_agent_hello_ack', {
+      accepted: true,
+      supportsMultiPrinter: true,
+      protocolVersion: 1,
+      machineId: 'machine-integration-001',
+      maxPrinters: 10
+    });
+
+    const delayedDiscovery = deferred();
+    mockDiscover.mockImplementationOnce(() => delayedDiscovery.promise);
+    const job = {
+      jobId: 'registry-timeout-integration-001',
+      fileUrl: 'https://example.invalid/registry-timeout.pdf',
+      originalName: 'registry-timeout.pdf',
+      printerDeviceId: 'timeout-device',
+      windowsPrinterName: 'Timeout Queue',
+      settings: { copies: 1, color: 'color', duplex: 'single' }
+    };
+    const processing = agent.processPhysicalPrintJob(job);
+    const registryRequest = socket.emit.mock.calls.find(
+      ([event]) => event === 'printer_device_registry_request'
+    );
+    expect(registryRequest).toBeDefined();
+
+    const pendingResponse = triggerSocketEvent('printer_device_registry', {
+      requestId: registryRequest[1].requestId,
+      protocolVersion: 1,
+      machineId: 'machine-integration-001',
+      issuedAt: new Date().toISOString(),
+      devices: [{
+        id: 'timeout-device',
+        displayName: 'Timeout Queue',
+        windowsPrinterName: 'Timeout Queue',
+        status: 'ACTIVE',
+        approvedAt: '2026-01-01T00:00:00.000Z',
+        sortOrder: 1
+      }]
+    });
+
+    expect(mockDiscover).toHaveBeenCalledTimes(1);
+    jest.advanceTimersByTime(15000);
+    await processing;
+
+    delayedDiscovery.resolve([{
+      windowsPrinterName: 'Timeout Queue',
+      driverName: 'Test Driver',
+      portName: 'USB004',
+      connectionType: 'USB',
+      workOffline: false,
+      printerStatus: 3,
+      extendedPrinterStatus: 2,
+      detectedErrorState: 0,
+      extendedDetectedErrorState: 0
+    }]);
+    await pendingResponse;
+
+    expect(agent.getFleetManager()).toBeNull();
+    expect(mockPrint).not.toHaveBeenCalled();
+    expect(socket.emit).toHaveBeenCalledWith(
+      'print_spooler_error',
+      expect.objectContaining({ jobId: job.jobId })
+    );
+  });
+
+  test('a registry discovery response from a disconnected socket cannot publish a fleet', async () => {
+    triggerSocketEvent('connect');
+    triggerSocketEvent('printer_agent_hello_ack', {
+      accepted: true,
+      supportsMultiPrinter: true,
+      protocolVersion: 1,
+      machineId: 'machine-integration-001',
+      maxPrinters: 10
+    });
+
+    const delayedDiscovery = deferred();
+    mockDiscover.mockImplementationOnce(() => delayedDiscovery.promise);
+    const pendingResponse = triggerSocketEvent('printer_device_registry', {
+      protocolVersion: 1,
+      machineId: 'machine-integration-001',
+      issuedAt: '2026-12-16T10:02:00.000Z',
+      devices: [{
+        id: 'late-device',
+        displayName: 'Late Queue',
+        windowsPrinterName: 'Late Queue',
+        status: 'ACTIVE',
+        approvedAt: '2026-01-01T00:00:00.000Z',
+        sortOrder: 1
+      }]
+    });
+
+    expect(mockDiscover).toHaveBeenCalledTimes(1);
+    triggerSocketEvent('disconnect', 'transport close');
+    delayedDiscovery.resolve([{
+      windowsPrinterName: 'Late Queue',
+      driverName: 'Test Driver',
+      portName: 'USB003',
+      connectionType: 'USB',
+      workOffline: false,
+      printerStatus: 3,
+      extendedPrinterStatus: 2,
+      detectedErrorState: 0,
+      extendedDetectedErrorState: 0
+    }]);
+    await pendingResponse;
+
+    expect(agent.getFleetManager()).toBeNull();
+    expect(socket.emit).not.toHaveBeenCalledWith('printer_inventory_report', expect.any(Object));
   });
 });

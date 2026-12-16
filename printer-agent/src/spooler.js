@@ -94,14 +94,23 @@ class SpoolerMonitor {
     this.isCheckingStatus = false;
     this.disposed = false;
     this.statusCheckGeneration = 0;
+    // Track bounded job-poll intervals so terminal paths can release their handles.
+    this.activePollingIntervals = new Set();
     this.portName = 'Unknown';
     this.connectionType = 'Unknown';
   }
 
   dispose() {
+    // Fleet snapshot retirement must not stop verification for an already accepted print job.
     this.disposed = true;
     this.statusCheckGeneration += 1;
     this.isCheckingStatus = false;
+  }
+
+  stopPolling(pollHandle) {
+    if (!pollHandle) return;
+    clearInterval(pollHandle);
+    this.activePollingIntervals.delete(pollHandle);
   }
 
   checkPrinterStatus(socket) {
@@ -304,7 +313,7 @@ class SpoolerMonitor {
       
       checkAttempts++;
       if (checkAttempts > maxAttempts) {
-        clearInterval(pollSpooler);
+        this.stopPolling(pollSpooler);
         console.error('Spooler monitoring timed out for Job ' + jobId + '.');
         const emitAmbiguous = (reason) => {
           socket.emit('print_physical_ambiguous', { jobId, reason, wasSeenInQueue, ...eventBinding });
@@ -349,7 +358,7 @@ class SpoolerMonitor {
             // CRITICAL SAFETY RULE: Never mark COMPLETED solely because the spooler queue is empty!
             if (wasSeenInQueue) {
               // Verified transition: It was in queue, and now is safely cleared
-              clearInterval(pollSpooler);
+              this.stopPolling(pollSpooler);
               console.log(`✅ Job ${jobId} physically completed (verified in spooler and cleared)!`);
               if (this.journal) this.journal.recordCompleted(jobId, { wasSeenInQueue: true, ...eventBinding });
               socket.emit('print_physical_success', { jobId, wasSeenInQueue: true, ...eventBinding });
@@ -370,7 +379,7 @@ class SpoolerMonitor {
               wasSeenInQueue = true; 
               const status = ourJob.JobStatus || '';
               if (status.includes('Error') || status.includes('PaperOut') || status.includes('PaperJam') || status.includes('Blocked')) {
-                clearInterval(pollSpooler);
+                this.stopPolling(pollSpooler);
                 console.error(`❌ Physical Print Error for Job ${jobId}: ${status}`);
                 socket.emit('print_physical_error', { jobId, error: status, ...eventBinding });
                 this.execFile('powershell.exe', [
@@ -383,7 +392,7 @@ class SpoolerMonitor {
               }
             } else if (wasSeenInQueue) {
               // Was seen in queue on previous check, now gone -> completed!
-              clearInterval(pollSpooler);
+              this.stopPolling(pollSpooler);
               console.log(`✅ Job ${jobId} physically completed (cleared from spooler)!`);
               if (this.journal) this.journal.recordCompleted(jobId, { wasSeenInQueue: true, ...eventBinding });
               socket.emit('print_physical_success', { jobId, wasSeenInQueue: true, ...eventBinding });
@@ -404,7 +413,7 @@ class SpoolerMonitor {
           if (output.includes(jobId)) {
             wasSeenInQueue = true;
           } else if (wasSeenInQueue) {
-             clearInterval(pollSpooler);
+             this.stopPolling(pollSpooler);
              console.log(`✅ Job ${jobId} physically completed (cleared from spooler)!`);
              if (this.journal) this.journal.recordCompleted(jobId, { wasSeenInQueue: true, ...eventBinding });
              socket.emit('print_physical_success', { jobId, wasSeenInQueue: true, ...eventBinding });
@@ -416,6 +425,7 @@ class SpoolerMonitor {
       }
     }, 2000); // 2 second interval avoids CPU/process starvation
 
+    this.activePollingIntervals.add(pollSpooler);
     return pollSpooler;
   }
 }

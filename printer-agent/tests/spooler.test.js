@@ -616,6 +616,30 @@ describe('SpoolerMonitor', () => {
   });
 
   describe('startPollingJob', () => {
+    it('tracks its polling interval and keeps accepted-job verification alive after status disposal', () => {
+      const jobId = 'job-monitor-retired';
+      let callCount = 0;
+      mockExecFile.mockImplementation((cmd, args, a3, a4) => {
+        const callback = typeof a3 === 'function' ? a3 : a4;
+        callCount += 1;
+        callback(null, callCount === 1
+          ? JSON.stringify({ DocumentName: jobId, JobStatus: 'Printing' })
+          : '');
+      });
+
+      const interval = monitor.startPollingJob(jobId, 'temp.pdf', mockSocket);
+      expect(monitor.activePollingIntervals.has(interval)).toBe(true);
+      expect(monitor.activePollingIntervals.size).toBe(1);
+
+      // Refresh/disconnect disposes status checks, not the physical outcome monitor for an accepted job.
+      monitor.dispose();
+      expect(monitor.activePollingIntervals.size).toBe(1);
+
+      jest.advanceTimersByTime(4000);
+      expect(mockSocket.emit).toHaveBeenCalledWith('print_physical_success', expect.objectContaining({ jobId }));
+      expect(monitor.activePollingIntervals.size).toBe(0);
+    });
+
     it('should emit physical success when job is cleared from queue', () => {
       const jobId = 'job123';
       
@@ -667,6 +691,7 @@ describe('SpoolerMonitor', () => {
         reason: 'Spooler timeout; no exact PrintService completion evidence'
       }));
       expect(mockSocket.emit).not.toHaveBeenCalledWith('print_physical_success', expect.any(Object));
+      expect(monitor.activePollingIntervals.size).toBe(0);
     });
 
     it('accepts Event 307 only for exact document and printer after spooler timeout', () => {
@@ -689,6 +714,7 @@ describe('SpoolerMonitor', () => {
         completionEvidence: 'windows_printservice_event_307'
       }));
       expect(mockSocket.emit).not.toHaveBeenCalledWith('print_physical_ambiguous', expect.any(Object));
+      expect(monitor.activePollingIntervals.size).toBe(0);
     });
 
     it('should emit physical error if spooler reports PaperJam', () => {
@@ -705,6 +731,7 @@ describe('SpoolerMonitor', () => {
       jest.advanceTimersByTime(2000);
       expect(mockSocket.emit).toHaveBeenCalledWith('print_physical_error', { jobId, error: 'PaperJam' });
       expect(fs.unlinkSync).toHaveBeenCalledWith('temp.pdf');
+      expect(monitor.activePollingIntervals.size).toBe(0);
     });
 
     it('should timeout and emit physical error if job stays in queue > 2 minutes', () => {
@@ -724,6 +751,7 @@ describe('SpoolerMonitor', () => {
       // Advance past 120 seconds
       jest.advanceTimersByTime(2000);
       expect(mockSocket.emit).toHaveBeenCalledWith('print_physical_ambiguous', expect.objectContaining({ jobId }));
+      expect(monitor.activePollingIntervals.size).toBe(0);
     });
   });
 });
