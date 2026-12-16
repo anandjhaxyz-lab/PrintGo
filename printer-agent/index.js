@@ -35,6 +35,23 @@ const {
   parseDiscoveryModeConfig,
   evaluatePrintJobSafety
 } = require('./src/discoveryMode');
+// Agent runtime and provisioning share one exclusive installation lifecycle lock.
+const { acquireAgentLifecycleLock } = require('./src/agentLifecycleLock');
+let releaseAgentLifecycleLock = null;
+if (require.main === module) {
+  try {
+    releaseAgentLifecycleLock = acquireAgentLifecycleLock({
+      lockPath: path.join(__dirname, 'data', '.agent_lifecycle.lock')
+    });
+  } catch (lockError) {
+    console.error('FATAL: Agent lifecycle lock refused startup: ' + lockError.message);
+    process.exit(1);
+  }
+  process.once('exit', () => {
+    try { if (releaseAgentLifecycleLock) releaseAgentLifecycleLock(); }
+    catch (releaseError) { console.error('CRITICAL: lifecycle lock release failed: ' + releaseError.message); }
+  });
+}
 const journal = new JobJournal();
 if (journal.isCorrupted || !journal.secret) {
   console.error(`🚨 CRITICAL: Journal integrity / security context check failed: ${journal.corruptionReason || 'Missing secret'}`);

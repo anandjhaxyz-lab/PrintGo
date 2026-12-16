@@ -4,8 +4,9 @@ const crypto = require('crypto');
 const JobJournal = require('./journal');
 const journalSecret = require('./journalSecret');
 const installationKey = require('./installationKey');
+const { acquireAgentLifecycleLock } = require('./agentLifecycleLock');
 
-function runProvisioning(options = {}) {
+function runProvisioningUnlocked(options = {}) {
   const args = options.args || process.argv.slice(2);
   const dataDir = options.dataDir || path.join(__dirname, '../data');
   const journalPath = options.journalPath || path.join(dataDir, 'jobs.journal.json');
@@ -231,6 +232,24 @@ function runProvisioning(options = {}) {
     installationId: journal.installationInfo?.installationId,
     userSid: journal.installationInfo?.securityContext?.userSid
   };
+}
+function runProvisioning(options = {}) {
+  const dataDir = options.dataDir || path.join(__dirname, '../data');
+  const lockPath = options.lifecycleLockPath || path.join(dataDir, '.agent_lifecycle.lock');
+  let releaseLock;
+  try {
+    releaseLock = acquireAgentLifecycleLock({ lockPath });
+  } catch (lockError) {
+    if (options.throwOnError) throw lockError;
+    console.error('\n' + lockError.message + '\n');
+    return { success: false, code: lockError.code || 'AGENT_LIFECYCLE_LOCK_FAILED', error: lockError.message };
+  }
+  try {
+    return runProvisioningUnlocked(options);
+  } finally {
+    try { releaseLock(); }
+    catch (releaseError) { console.error('CRITICAL: lifecycle lock release failed: ' + releaseError.message); }
+  }
 }
 
 if (require.main === module) {

@@ -86,6 +86,31 @@ Verify:
 
 ---
 
+## Agent / Provisioning Lifecycle Lock
+
+The Agent runtime and provisioning utility use the same exclusive lock at
+data\\.agent_lifecycle.lock. This prevents provisioning and Agent startup from
+running concurrently. A second process fails closed with AGENT_LIFECYCLE_LOCKED.
+
+The lock is released automatically during a normal process exit. After a power loss
+or forced termination, a stale lock may remain. It is never deleted automatically.
+Before an operator removes a stale lock, verify the recorded PID and host and confirm
+that no Agent or provisioning process is running for this installation. Preserve a
+copy of the lock metadata and installation state before manual recovery. Never remove
+a lock merely because it is old.
+
+### Read-only Stale Lock Diagnostic
+
+Run this command from the Agent project directory:
+
+    node src\\agentLifecycleLockDiagnostics.js
+
+The diagnostic reports lock metadata and whether the recorded local PID can be probed.
+It never changes or deletes the lock. A present PID may have been reused; a missing PID,
+different host, unreadable file, or invalid metadata still requires operator review.
+On Windows, verify the process command line, executable path, user, and installation
+directory and confirm no Agent or provisioning process for this installation remains.
+Do not remove the lock based only on its age or on this diagnostic result.
 ## Authorized Force-Reprovision Procedure
 
 In catastrophic scenarios where an existing machine's journal was destroyed and the operator has verified that all physical prints are accounted for:

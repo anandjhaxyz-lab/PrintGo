@@ -66,6 +66,24 @@ describe('Printer Agent Provisioning & Lifecycle Matrix', () => {
     expect(journal.jobs).toEqual({});
   });
 
+  test('Provisioning refuses while the Agent owns the shared lifecycle lock', () => {
+    const { acquireAgentLifecycleLock } = require('../src/agentLifecycleLock');
+    const lockPath = path.join(dataDir, '.agent_lifecycle.lock');
+    const releaseAgent = acquireAgentLifecycleLock({ lockPath });
+    const result = runProvisioningForTest({ dataDir, keysDir });
+    expect(result.success).toBe(false);
+    expect(result.code).toBe('AGENT_LIFECYCLE_LOCKED');
+    expect(fs.existsSync(markerPath)).toBe(false);
+    expect(fs.existsSync(journalPath)).toBe(false);
+    expect(fs.existsSync(path.join(keysDir, 'public.pem'))).toBe(false);
+    expect(fs.existsSync(path.join(keysDir, 'private.pem'))).toBe(false);
+    expect(fs.existsSync(lockPath)).toBe(true);
+    releaseAgent();
+    const retry = runProvisioningForTest({ dataDir, keysDir });
+    expect(retry.success).toBe(true);
+    expect(retry.code).toBe('FRESH_PROVISIONED');
+  });
+
   // 2. Existing machine with missing marker
   test('2. Existing machine with missing marker refuses normal provisioning and protects data', () => {
     // Journal exists with history, but marker was lost/deleted
