@@ -500,10 +500,10 @@ export const PrintersView = ({
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1rem' }}>
         <div>
           <h3 style={{ margin: 0, fontSize: '1.125rem', fontWeight: 700, color: '#0f172a' }}>
-            Printers & Dedicated Counter QRs
+            Printer Management Center
           </h3>
           <p style={{ margin: '2px 0 0 0', fontSize: '0.75rem', color: '#64748b' }}>
-            Manage registered printing hardware and their permanent physical customer QR identifiers
+            Register Windows Machines, review discovered physical printers, approve exact queues, and manage each printer's permanent customer QR.
           </p>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
@@ -559,6 +559,20 @@ export const PrintersView = ({
         </div>
       </div>
 
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '0.65rem', marginBottom: '1rem' }}>
+        <div style={{ border: '1px solid #cbd5e1', borderRadius: '9px', padding: '0.75rem', background: '#f8fafc' }}>
+          <strong style={{ display: 'block', color: '#0f172a', fontSize: '0.78rem' }}>1. Machine</strong>
+          <span style={{ color: '#475569', fontSize: '0.72rem' }}>The Windows PC and Agent identity. Its Machine Key authenticates the Agent.</span>
+        </div>
+        <div style={{ border: '1px solid #cbd5e1', borderRadius: '9px', padding: '0.75rem', background: '#f8fafc' }}>
+          <strong style={{ display: 'block', color: '#0f172a', fontSize: '0.78rem' }}>2. Physical printer</strong>
+          <span style={{ color: '#475569', fontSize: '0.72rem' }}>An exact Windows queue discovered by the Agent and approved individually. A placeholder is not a real printer.</span>
+        </div>
+        <div style={{ border: '1px solid #cbd5e1', borderRadius: '9px', padding: '0.75rem', background: '#f8fafc' }}>
+          <strong style={{ display: 'block', color: '#0f172a', fontSize: '0.78rem' }}>3. Printer QR</strong>
+          <span style={{ color: '#475569', fontSize: '0.72rem' }}>Each approved physical printer receives its own permanent QR. The legacy Machine QR is a separate flow.</span>
+        </div>
+      </div>
       {/* Live Fleet Overview Cards */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: '1rem', marginBottom: '1.5rem' }}>
         {visibleMachines.length > 0 ? (
@@ -717,7 +731,7 @@ export const PrintersView = ({
                       <div style={{ fontSize: '0.6875rem', color: '#475569', lineHeight: 1.5 }}>
                         <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                           <span>Placement Label:</span>
-                          <strong style={{ color: '#0f172a' }}>{displayQr.label || 'Front Desk Counter'}</strong>
+                          <strong style={{ color: '#0f172a' }}>{displayQr.label || 'Placement not set'}</strong>
                         </div>
                         <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '2px' }}>
                           <span>Public Token:</span>

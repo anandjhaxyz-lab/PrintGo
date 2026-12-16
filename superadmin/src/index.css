@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap');
+﻿@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap');
 
 :root {
   --bg-dark: #0f172a;
@@ -188,4 +188,41 @@ h1 {
 .subtitle {
   color: var(--text-secondary);
   margin-bottom: 32px;
+}
+
+
+/* Mobile navigation and responsive fleet layout */
+.sidebar-backdrop { display: none; }
+.mobile-pagebar { display: none; }
+@media (max-width: 760px) {
+  .app-layout { display: block; min-height: 100dvh; width: 100%; overflow-x: clip; }
+  .sidebar { position: fixed; inset: 0 auto 0 0; z-index: 1001; width: min(290px, 84vw); max-width: 84vw; height: 100dvh; overflow-y: auto; transform: translateX(-105%); transition: transform .22s ease; padding: 22px 16px; gap: 24px; box-shadow: 18px 0 40px rgba(0,0,0,.3); }
+  .app-layout:has(.sidebar-backdrop) .sidebar { transform: translateX(0); }
+  .sidebar-backdrop { display: block; position: fixed; inset: 0; z-index: 1000; border: 0; background: rgba(2,6,23,.68); }
+  .main-content { width: 100%; min-width: 0; padding: 14px; overflow-x: clip; }
+  .mobile-pagebar { display: flex; align-items: center; gap: 12px; min-height: 46px; margin: 0 0 14px; color: var(--text-primary); font-weight: 700; }
+  .mobile-menu-button { display: inline-flex; align-items: center; justify-content: center; width: 42px; height: 40px; border: 1px solid var(--border); border-radius: 9px; background: var(--bg-card); color: var(--text-primary); }
+  .glass-panel { padding: 16px; border-radius: 13px; min-width: 0; }
+  h1 { font-size: clamp(1.45rem, 6vw, 1.8rem); overflow-wrap: anywhere; }
+  .subtitle { line-height: 1.5; margin-bottom: 18px; overflow-wrap: anywhere; }
+  .stats-grid { grid-template-columns: minmax(0, 1fr); gap: 12px; margin-bottom: 20px; }
+  .stat-card { min-width: 0; }
+  .table-container { max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .table-container table { min-width: 760px; }
+}
+
+/* Machine Fleet: use readable cards on phones, retain the full table on desktop. */
+.mobile-machine-list { display: none; }
+@media (max-width: 760px) {
+  .machine-table-container { display: none; }
+  .mobile-machine-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin-top: 4px; }
+  .mobile-machine-card { min-width: 0; padding: 14px; border: 1px solid var(--border-color, #334155); border-radius: 12px; background: rgba(30,41,59,.55); }
+  .mobile-machine-card-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; min-width: 0; }
+  .mobile-machine-card-heading strong { min-width: 0; overflow-wrap: anywhere; font-size: .95rem; line-height: 1.4; }
+  .mobile-machine-details { display: grid; gap: 12px; margin: 14px 0 0; }
+  .mobile-machine-details > div { display: grid; grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr); align-items: start; gap: 10px; padding-top: 10px; border-top: 1px solid var(--border-color, #334155); }
+  .mobile-machine-details dt { color: var(--text-secondary); font-size: .78rem; }
+  .mobile-machine-details dd { min-width: 0; margin: 0; text-align: right; overflow-wrap: anywhere; font-size: .82rem; }
+  .mobile-machine-status-message { display: block; margin-top: 5px; color: var(--text-secondary); font-size: .72rem; }
+  .mobile-machine-empty { padding: 18px; text-align: center; color: var(--text-secondary); }
 }

@@ -288,7 +288,7 @@ export const JobsView = ({ jobs, machines, onRefresh, onReconcileJob }) => {
       </div>
 
       {/* Jobs Data Table */}
-      <div className="admin-table-container">
+      <div className="admin-table-container admin-jobs-table-scroll">
         <table className="admin-table">
           <thead>
             <tr>

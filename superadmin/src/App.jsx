@@ -1,13 +1,13 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { BrowserRouter, Routes, Route, Link, useLocation, Navigate } from 'react-router-dom';
-import { LayoutDashboard, Building2, MonitorSmartphone, CreditCard, Settings, LogOut } from 'lucide-react';
+import { LayoutDashboard, Building2, MonitorSmartphone, CreditCard, Settings, LogOut, Menu } from 'lucide-react';
 import Dashboard from './pages/Dashboard';
 import Login from './pages/Login';
 import Companies from './pages/Companies';
 import Machines from './pages/Machines';
 import { AuthProvider, useAuth } from './context/AuthContext';
 
-function Sidebar() {
+function Sidebar({ onNavigate }) {
   const location = useLocation();
   const { logout, user } = useAuth();
   const isActive = (path) => location.pathname === path;
@@ -25,23 +25,23 @@ function Sidebar() {
       </div>
 
       <nav className="nav-links">
-        <Link to="/" className={`nav-item ${isActive('/') ? 'active' : ''}`}>
+        <Link to="/" onClick={onNavigate} className={`nav-item ${isActive('/') ? 'active' : ''}`}>
           <LayoutDashboard size={20} />
           Dashboard
         </Link>
-        <Link to="/companies" className={`nav-item ${isActive('/companies') ? 'active' : ''}`}>
+        <Link to="/companies" onClick={onNavigate} className={`nav-item ${isActive('/companies') ? 'active' : ''}`}>
           <Building2 size={20} />
           Companies
         </Link>
-        <Link to="/machines" className={`nav-item ${isActive('/machines') ? 'active' : ''}`}>
+        <Link to="/machines" onClick={onNavigate} className={`nav-item ${isActive('/machines') ? 'active' : ''}`}>
           <MonitorSmartphone size={20} />
           Machines
         </Link>
-        <Link to="/subscriptions" className={`nav-item ${isActive('/subscriptions') ? 'active' : ''}`}>
+        <Link to="/subscriptions" onClick={onNavigate} className={`nav-item ${isActive('/subscriptions') ? 'active' : ''}`}>
           <CreditCard size={20} />
           Subscriptions
         </Link>
-        <Link to="/settings" className={`nav-item ${isActive('/settings') ? 'active' : ''}`}>
+        <Link to="/settings" onClick={onNavigate} className={`nav-item ${isActive('/settings') ? 'active' : ''}`}>
           <Settings size={20} />
           Settings
         </Link>
@@ -69,10 +69,16 @@ const ProtectedRoute = ({ children }) => {
 };
 
 const AdminLayout = ({ children }) => {
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   return (
     <div className="app-layout">
-      <Sidebar />
+      {sidebarOpen && <button type="button" aria-label="Close navigation" className="sidebar-backdrop" onClick={() => setSidebarOpen(false)} />}
+      <Sidebar onNavigate={() => setSidebarOpen(false)} />
       <main className="main-content">
+        <div className="mobile-pagebar">
+          <button type="button" className="mobile-menu-button" aria-label="Open navigation" onClick={() => setSidebarOpen(true)}><Menu size={21} /></button>
+          <span>S3K Admin</span>
+        </div>
         {children}
       </main>
     </div>
