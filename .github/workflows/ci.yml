@@ -21,6 +21,7 @@ on:
       - fix/staging-legacy-qr-revoke-guard
       - release/production-promotion-20261202
       - fix/fleet-monitor-lifecycle-hardening-20261216
+      - fix/production-agent-reliability-hardening-20261210
   pull_request:
     branches:
       - main
@@ -37,6 +38,7 @@ on:
       - fix/staging-agent-handshake-compat
       - fix/p1-production-blockers
       - fix/production-agent-socket-diagnostics
+      - fix/production-agent-reliability-hardening-20261210
 
 jobs:
   # =========================================================================
