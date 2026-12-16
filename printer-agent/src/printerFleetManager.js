@@ -94,6 +94,8 @@ class PrinterFleetManager {
     this.lastRefreshAt = null;
     this.statusCheckTimers = new Set();
     this.lastStatusCheckAt = 0;
+    this.refreshSequence = 0;
+    this.isDisposed = false;
   }
 
   cancelPendingStatusChecks() {
@@ -107,7 +109,29 @@ class PrinterFleetManager {
     }
   }
 
+  dispose() {
+    if (this.isDisposed) return;
+    this.isDisposed = true;
+    this.refreshSequence += 1;
+    this.cancelPendingStatusChecks();
+    this.devices.clear();
+    this.monitors.clear();
+    this.discoveredPrinters = [];
+    this.lastRefreshAt = null;
+    this.lastStatusCheckAt = 0;
+  }
+
   async refresh() {
+    if (this.isDisposed) {
+      throw new PrinterFleetError('FLEET_MANAGER_DISPOSED', 'This printer fleet manager has been disposed.');
+    }
+    const refreshSequence = ++this.refreshSequence;
+    const assertCurrentRefresh = () => {
+      if (this.isDisposed || this.refreshSequence !== refreshSequence) {
+        throw new PrinterFleetError('FLEET_REFRESH_SUPERSEDED', 'A newer printer fleet refresh superseded this result.');
+      }
+    };
+
     // Cancel delayed checks from the previous fleet snapshot before invalidating it.
     this.cancelPendingStatusChecks();
 
@@ -116,11 +140,13 @@ class PrinterFleetManager {
     this.monitors.clear();
     this.discoveredPrinters = [];
     this.lastRefreshAt = null;
+    this.lastStatusCheckAt = 0;
 
     const [discovered, registry] = await Promise.all([
       this.discoverPrinters(),
       this.getDeviceRegistry()
     ]);
+    assertCurrentRefresh();
 
     if (!Array.isArray(discovered) || !Array.isArray(registry)) {
       throw new PrinterFleetError('INVALID_FLEET_RESPONSE', 'Discovery and device registry providers must return arrays.');
@@ -153,84 +179,94 @@ class PrinterFleetManager {
     const nextDevices = new Map();
     const nextMonitors = new Map();
 
-    for (const device of normalized) {
-      if (seenIds.has(device.id)) {
-        throw new PrinterFleetError('DUPLICATE_DEVICE_ID', `Duplicate PrinterDevice ID: ${device.id}`);
-      }
-      seenIds.add(device.id);
-
-      if (device.windowsPrinterName) {
-        const queueKey = device.windowsPrinterName.toLowerCase();
-        if (seenQueueNames.has(queueKey)) {
-          throw new PrinterFleetError(
-            'DUPLICATE_APPROVED_QUEUE',
-            `A Windows queue is assigned to more than one PrinterDevice: ${device.windowsPrinterName}`
-          );
+    try {
+      for (const device of normalized) {
+        if (seenIds.has(device.id)) {
+          throw new PrinterFleetError('DUPLICATE_DEVICE_ID', `Duplicate PrinterDevice ID: ${device.id}`);
         }
-        seenQueueNames.add(queueKey);
-      }
+        seenIds.add(device.id);
 
-      const discoveredPrinter = device.windowsPrinterName
-        ? discoveredByName.get(device.windowsPrinterName.toLowerCase()) || null
-        : null;
-      const approvalValid = device.status === ACTIVE_DEVICE_STATUS && !!device.approvedAt;
-      let canPrint = approvalValid && !!discoveredPrinter;
-      let reason = null;
-
-      if (device.status !== ACTIVE_DEVICE_STATUS) {
-        reason = 'ADMIN_APPROVAL_REQUIRED';
-      } else if (!device.approvedAt) {
-        reason = 'APPROVAL_EVIDENCE_MISSING';
-      } else if (!device.windowsPrinterName) {
-        reason = 'WINDOWS_QUEUE_NOT_BOUND';
-      } else if (!discoveredPrinter) {
-        reason = 'WINDOWS_QUEUE_NOT_PRESENT';
-      } else {
-        const readiness = evaluatePrinterReadiness(discoveredPrinter);
-        if (!readiness.canPrint) {
-          canPrint = false;
-          reason = readiness.reason === 'PRINTER_OFFLINE'
-            ? 'PRINTER_OFFLINE'
-            : (readiness.reason === 'PRINTER_BUSY' ? 'PRINTER_BUSY' : 'PRINTER_ERROR_STATE');
-        }
-      }
-
-      // Monitoring is diagnostic, not dispatch authorization. Keep a monitor
-      // for every approved, exactly matched queue even when its current state
-      // is Unknown/offline/error; resolveForPrint still requires canPrint=true.
-      if (approvalValid && discoveredPrinter) {
-        const monitor = this.monitorFactory({
-          printerDevice: device,
-          discoveredPrinter,
-          printerName: discoveredPrinter.windowsPrinterName,
-          journal: this.journal
-        });
-        if (!monitor || typeof monitor.checkPrinterStatus !== 'function') {
-          if (canPrint) {
-            canPrint = false;
-            reason = 'DEVICE_MONITOR_UNAVAILABLE';
+        if (device.windowsPrinterName) {
+          const queueKey = device.windowsPrinterName.toLowerCase();
+          if (seenQueueNames.has(queueKey)) {
+            throw new PrinterFleetError(
+              'DUPLICATE_APPROVED_QUEUE',
+              `A Windows queue is assigned to more than one PrinterDevice: ${device.windowsPrinterName}`
+            );
           }
-        } else {
-          nextMonitors.set(device.id, monitor);
+          seenQueueNames.add(queueKey);
         }
+
+        const discoveredPrinter = device.windowsPrinterName
+          ? discoveredByName.get(device.windowsPrinterName.toLowerCase()) || null
+          : null;
+        const approvalValid = device.status === ACTIVE_DEVICE_STATUS && !!device.approvedAt;
+        let canPrint = approvalValid && !!discoveredPrinter;
+        let reason = null;
+
+        if (device.status !== ACTIVE_DEVICE_STATUS) {
+          reason = 'ADMIN_APPROVAL_REQUIRED';
+        } else if (!device.approvedAt) {
+          reason = 'APPROVAL_EVIDENCE_MISSING';
+        } else if (!device.windowsPrinterName) {
+          reason = 'WINDOWS_QUEUE_NOT_BOUND';
+        } else if (!discoveredPrinter) {
+          reason = 'WINDOWS_QUEUE_NOT_PRESENT';
+        } else {
+          const readiness = evaluatePrinterReadiness(discoveredPrinter);
+          if (!readiness.canPrint) {
+            canPrint = false;
+            reason = readiness.reason === 'PRINTER_OFFLINE'
+              ? 'PRINTER_OFFLINE'
+              : (readiness.reason === 'PRINTER_BUSY' ? 'PRINTER_BUSY' : 'PRINTER_ERROR_STATE');
+          }
+        }
+
+        // Monitoring is diagnostic, not dispatch authorization. Keep a monitor
+        // for every approved, exactly matched queue even when its current state
+        // is Unknown/offline/error; resolveForPrint still requires canPrint=true.
+        if (approvalValid && discoveredPrinter) {
+          const monitor = this.monitorFactory({
+            printerDevice: device,
+            discoveredPrinter,
+            printerName: discoveredPrinter.windowsPrinterName,
+            journal: this.journal
+          });
+          if (!monitor || typeof monitor.checkPrinterStatus !== 'function') {
+            if (monitor && typeof monitor.dispose === 'function') monitor.dispose();
+            if (canPrint) {
+              canPrint = false;
+              reason = 'DEVICE_MONITOR_UNAVAILABLE';
+            }
+          } else {
+            nextMonitors.set(device.id, monitor);
+          }
+        }
+
+        const view = {
+          ...device,
+          availability: discoveredPrinter ? 'QUEUE_PRESENT' : 'QUEUE_MISSING',
+          canPrint,
+          reason,
+          discoveredPrinter
+        };
+        nextDevices.set(device.id, view);
       }
 
-      const view = {
-        ...device,
-        availability: discoveredPrinter ? 'QUEUE_PRESENT' : 'QUEUE_MISSING',
-        canPrint,
-        reason,
-        discoveredPrinter
-      };
-      nextDevices.set(device.id, view);
+      // Publish only if no newer refresh or disposal superseded this snapshot.
+      assertCurrentRefresh();
+      this.devices = nextDevices;
+      this.monitors = nextMonitors;
+      this.discoveredPrinters = Array.from(discoveredByName.values());
+      this.lastRefreshAt = new Date().toISOString();
+      return this.listDevices();
+    } catch (error) {
+      // A failed/superseded build must release monitors that were never published.
+      for (const monitor of nextMonitors.values()) {
+        if (monitor && typeof monitor.dispose === 'function') monitor.dispose();
+      }
+      throw error;
     }
-
-    // Publish a complete, internally consistent snapshot only after all rows pass validation.
-    this.devices = nextDevices;
-    this.monitors = nextMonitors;
-    this.discoveredPrinters = Array.from(discoveredByName.values());
-    this.lastRefreshAt = new Date().toISOString();
-    return this.listDevices();
   }
 
   listDevices() {

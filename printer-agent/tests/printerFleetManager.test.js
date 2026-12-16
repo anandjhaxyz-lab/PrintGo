@@ -28,6 +28,16 @@ function activeDevice(id, queueName, extra = {}) {
   };
 }
 
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
+}
+
 describe('PrinterFleetManager', () => {
   test('creates one independent monitor per approved and discovered device', async () => {
     const monitorFactory = jest.fn(({ printerName }) => ({
@@ -685,5 +695,115 @@ describe('PrinterFleetManager', () => {
     expect(() => manager.resolveForPrint('dev-unmatched')).toThrow(
       expect.objectContaining({ code: 'PRINTER_DEVICE_NOT_APPROVED_OR_AVAILABLE' })
     );
+  });
+
+  test('a slow superseded refresh cannot overwrite a newer fleet snapshot', async () => {
+    const oldDiscovery = deferred();
+    const oldRegistry = deferred();
+    let discoveryCalls = 0;
+    let registryCalls = 0;
+    const monitorFactory = jest.fn(() => ({
+      checkPrinterStatus: jest.fn(),
+      dispose: jest.fn()
+    }));
+    const manager = new PrinterFleetManager({
+      discoverPrinters: () => (++discoveryCalls === 1
+        ? oldDiscovery.promise
+        : Promise.resolve([discovered('Newest Queue')])),
+      getDeviceRegistry: () => (++registryCalls === 1
+        ? oldRegistry.promise
+        : Promise.resolve([activeDevice('new-device', 'Newest Queue')])),
+      monitorFactory
+    });
+
+    const olderRefresh = manager.refresh();
+    await Promise.resolve();
+    const newestDevices = await manager.refresh();
+    expect(newestDevices.map((device) => device.id)).toEqual(['new-device']);
+
+    oldDiscovery.resolve([discovered('Old Queue')]);
+    oldRegistry.resolve([activeDevice('old-device', 'Old Queue')]);
+    await expect(olderRefresh).rejects.toMatchObject({ code: 'FLEET_REFRESH_SUPERSEDED' });
+
+    expect(manager.listDevices().map((device) => device.id)).toEqual(['new-device']);
+    expect(monitorFactory).toHaveBeenCalledTimes(1);
+  });
+
+  test('disposing a manager invalidates a refresh that is still awaiting providers', async () => {
+    const pendingDiscovery = deferred();
+    const pendingRegistry = deferred();
+    const manager = new PrinterFleetManager({
+      discoverPrinters: () => pendingDiscovery.promise,
+      getDeviceRegistry: () => pendingRegistry.promise
+    });
+
+    const pendingRefresh = manager.refresh();
+    await Promise.resolve();
+    manager.dispose();
+    pendingDiscovery.resolve([discovered('Late Queue')]);
+    pendingRegistry.resolve([activeDevice('late-device', 'Late Queue')]);
+
+    await expect(pendingRefresh).rejects.toMatchObject({ code: 'FLEET_REFRESH_SUPERSEDED' });
+    await expect(manager.refresh()).rejects.toMatchObject({ code: 'FLEET_MANAGER_DISPOSED' });
+    expect(manager.devices.size).toBe(0);
+    expect(manager.monitors.size).toBe(0);
+  });
+
+  test('disposes monitors built by a refresh that fails before snapshot publication', async () => {
+    const monitor = { checkPrinterStatus: jest.fn(), dispose: jest.fn() };
+    const manager = new PrinterFleetManager({
+      discoverPrinters: async () => [discovered('Queue A'), discovered('Queue B')],
+      getDeviceRegistry: async () => [
+        activeDevice('duplicate-device', 'Queue A'),
+        activeDevice('duplicate-device', 'Queue B')
+      ],
+      monitorFactory: () => monitor
+    });
+
+    await expect(manager.refresh()).rejects.toMatchObject({ code: 'DUPLICATE_DEVICE_ID' });
+    expect(monitor.dispose).toHaveBeenCalledTimes(1);
+    expect(manager.monitors.size).toBe(0);
+  });
+
+  test('allows an immediate status sweep after a refreshed snapshot', async () => {
+    let queueName = 'Queue_A';
+    const monitors = [];
+    const manager = new PrinterFleetManager({
+      discoverPrinters: async () => [discovered(queueName)],
+      getDeviceRegistry: async () => [activeDevice(`device-${queueName}`, queueName)],
+      monitorFactory: () => {
+        const monitor = {
+          checkPrinterStatus: jest.fn(),
+          dispose: jest.fn()
+        };
+        monitors.push(monitor);
+        return monitor;
+      }
+    });
+    const socket = { emit: jest.fn() };
+
+    await manager.refresh();
+    expect(manager.checkPrinterStatuses(socket)).toBe(1);
+    expect(monitors[0].checkPrinterStatus).toHaveBeenCalledTimes(1);
+
+    queueName = 'Queue_B';
+    await manager.refresh();
+    expect(manager.checkPrinterStatuses(socket)).toBe(1);
+    expect(monitors[1].checkPrinterStatus).toHaveBeenCalledTimes(1);
+  });
+
+  test('disposes a monitor factory result that cannot perform status checks', async () => {
+    const invalidMonitor = { dispose: jest.fn() };
+    const manager = new PrinterFleetManager({
+      discoverPrinters: async () => [discovered('Queue A')],
+      getDeviceRegistry: async () => [activeDevice('device-a', 'Queue A')],
+      monitorFactory: () => invalidMonitor
+    });
+
+    const [device] = await manager.refresh();
+    expect(invalidMonitor.dispose).toHaveBeenCalledTimes(1);
+    expect(device.canPrint).toBe(false);
+    expect(device.reason).toBe('DEVICE_MONITOR_UNAVAILABLE');
+    expect(manager.monitors.size).toBe(0);
   });
 });
