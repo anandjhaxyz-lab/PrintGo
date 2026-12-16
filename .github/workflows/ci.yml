@@ -21,6 +21,7 @@ on:
       - fix/staging-legacy-qr-revoke-guard
       - release/production-promotion-20261202
       - fix/fleet-monitor-lifecycle-hardening-20261216
+      - fix/ci-base-branch-filter-20261216
       - fix/production-agent-reliability-hardening-20261210
   pull_request:
     branches:
