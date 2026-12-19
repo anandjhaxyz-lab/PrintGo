@@ -35,11 +35,11 @@ export const TelemetryDashboard = ({ machines = [], historyByMachine = {} }) => 
     <div className="glass-panel" style={{ marginTop: '24px' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap', marginBottom: '16px' }}>
         <h2 style={{ fontSize: '1.25rem', margin: 0, display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <Activity size={20} color="var(--primary)" />
+          <Activity size={20} color="var(--primary-color, #6366f1)" />
           Live Kiosk Telemetry
         </h2>
         {machineOptions.length > 1 ? (
-          <label style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--text-secondary)', fontSize: '0.875rem' }}>
+          <label style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--text-muted, #64748b)', fontSize: '0.875rem' }}>
             Machine
             <select
               aria-label="Select kiosk machine for telemetry"
@@ -53,14 +53,14 @@ export const TelemetryDashboard = ({ machines = [], historyByMachine = {} }) => 
             </select>
           </label>
         ) : selectedMachine ? (
-          <span style={{ marginLeft: 'auto', fontSize: '0.875rem', color: 'var(--text-secondary)' }}>
+          <span style={{ marginLeft: 'auto', fontSize: '0.875rem', color: 'var(--text-muted, #64748b)' }}>
             Machine: {selectedMachine.name || selectedMachine.id}
           </span>
         ) : null}
       </div>
 
       {!selectedMachineId || !latest ? (
-        <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-secondary)' }}>
+        <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-muted, #64748b)' }}>
           {selectedMachineId
             ? `Waiting for host telemetry from ${selectedMachine?.name || 'this machine'}…`
             : 'No kiosk machines available for telemetry.'}
@@ -102,19 +102,19 @@ export const TelemetryDashboard = ({ machines = [], historyByMachine = {} }) => 
           <div style={{ height: '250px', width: '100%', marginTop: '16px' }}>
             <ResponsiveContainer width="100%" height="100%">
               <LineChart data={history} margin={{ top: 5, right: 20, bottom: 5, left: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.1)" />
-                <XAxis dataKey="time" stroke="var(--text-secondary)" fontSize={12} tickMargin={10} />
-                <YAxis stroke="var(--text-secondary)" fontSize={12} domain={[0, 100]} tickFormatter={(val) => `${val}%`} />
+                <CartesianGrid strokeDasharray="3 3" stroke="var(--gray-100, #f1f5f9)" />
+                <XAxis dataKey="time" stroke="var(--text-muted, #64748b)" fontSize={12} tickMargin={10} />
+                <YAxis stroke="var(--text-muted, #64748b)" fontSize={12} domain={[0, 100]} tickFormatter={(val) => `${val}%`} />
                 <Tooltip
                   contentStyle={{ background: '#1e293b', border: 'none', borderRadius: '8px', color: '#fff' }}
-                  itemStyle={{ color: 'var(--primary)' }}
+                  itemStyle={{ color: 'var(--primary-400, #818cf8)' }}
                 />
                 <Line
                   type="monotone"
                   dataKey="memVal"
-                  stroke="var(--primary)"
+                  stroke="var(--primary-color, #6366f1)"
                   strokeWidth={2}
-                  dot={{ r: 3, fill: 'var(--primary)' }}
+                  dot={{ r: 3, fill: 'var(--primary-color, #6366f1)' }}
                   activeDot={{ r: 6 }}
                   name="Memory Usage %"
                   isAnimationActive={false}
