@@ -20,6 +20,8 @@ on:
       - fix/staging-legacy-qr-revoke-guard
       - release/production-promotion-20261202
       - release/phase4-qr-flow-2026-12-08
+      - fix/pr105-windows-private-key-acl-hardening
+  workflow_dispatch:
   pull_request:
     branches:
       - main
@@ -37,6 +39,7 @@ on:
       - fix/p1-production-blockers
       - fix/production-agent-socket-diagnostics
       - release/phase4-qr-flow-2026-12-08
+      - fix/staging-agent-lifecycle-rsa-telemetry-20261216
 
 jobs:
   # =========================================================================
@@ -300,3 +303,32 @@ jobs:
         env:
           NODE_ENV: test
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/printgo_ci_placeholder?schema=public
+  # =========================================================================
+  # 4. WINDOWS-NATIVE: Agent RSA Key, NTFS ACL & Journal Secret Tests
+  # =========================================================================
+  windows-acl-test:
+    name: Windows Native ACL & Journal Secret Tests
+    runs-on: windows-latest
+
+    defaults:
+      run:
+        working-directory: ./printer-agent
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24.x
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24.x
+          cache: npm
+          cache-dependency-path: printer-agent/package-lock.json
+
+      - name: Install Printer Agent dependencies
+        run: npm ci
+
+      - name: Run Windows-native RSA Key, NTFS ACL & Journal Secret Tests
+        run: npx jest tests/agentRsaKeyPair.test.js tests/windowsFileAcl.test.js tests/journalSecret.test.js --runInBand --forceExit
+        env:
+          NODE_ENV: test
