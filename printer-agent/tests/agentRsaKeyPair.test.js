@@ -138,3 +138,31 @@ describe('Agent E2EE RSA keypair provisioning and validation', () => {
     }
   });
 });
+
+const isWindows = process.platform === 'win32';
+(isWindows ? describe : describe.skip)('Agent RSA private-key NTFS ACL integration', () => {
+  test('fresh provisioning applies restrictive ACL and runtime verifies it', () => {
+    const result = provisionAgentRsaKeyPair({ keysDir });
+    expect(result.created).toBe(true);
+    const { verifyStrictWindowsFileAcl } = require('../src/windowsFileAcl');
+    const acl = verifyStrictWindowsFileAcl(path.join(keysDir, 'private.pem'));
+    expect(acl.success).toBe(true);
+    expect(acl.rules).toHaveLength(2);
+    expect(acl.rules.map(rule => rule.Sid).sort()).toEqual([acl.userSid, 'S-1-5-18'].sort());
+    expect(loadAgentRsaKeyPair({ keysDir }).created).toBe(false);
+  });
+
+  test('runtime rejects an existing private key with inherited default permissions', () => {
+    fs.mkdirSync(keysDir, { recursive: true });
+    const pair = crypto.generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' }
+    });
+    fs.writeFileSync(path.join(keysDir, 'public.pem'), pair.publicKey);
+    fs.writeFileSync(path.join(keysDir, 'private.pem'), pair.privateKey);
+    expect(() => loadAgentRsaKeyPair({ keysDir })).toThrow(
+      expect.objectContaining({ code: 'AGENT_PRIVATE_KEY_ACL_INVALID' })
+    );
+  });
+});
