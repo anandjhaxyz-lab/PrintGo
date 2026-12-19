@@ -2,6 +2,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { applyStrictWindowsFileAcl, verifyStrictWindowsFileAcl } = require('./windowsFileAcl');
 
 class AgentRsaKeyPairError extends Error {
   constructor(code, message, options = {}) {
@@ -23,6 +24,11 @@ function loadAgentRsaKeyPair(options = {}) {
   if (!publicExists || !privateExists) {
     const missing = [!publicExists ? 'public.pem' : null, !privateExists ? 'private.pem' : null].filter(Boolean).join(', ');
     throw new AgentRsaKeyPairError('AGENT_KEYPAIR_MISSING', 'Required Agent RSA key file(s) missing: ' + missing + '. Startup aborted; automatic key regeneration is disabled.');
+  }
+  try {
+    verifyStrictWindowsFileAcl(paths.privateKeyPath);
+  } catch (error) {
+    throw new AgentRsaKeyPairError('AGENT_PRIVATE_KEY_ACL_INVALID', 'Existing Agent RSA private-key permissions are not secure. Startup is blocked; operator recovery is required.', { cause: error });
   }
   let publicKeyPem;
   let privateKeyPem;
@@ -87,6 +93,12 @@ function provisionAgentRsaKeyPair(options = {}) {
     fs.fsyncSync(privateFd);
     fs.closeSync(privateFd);
     privateFd = null;
+
+    try {
+      applyStrictWindowsFileAcl(paths.privateKeyPath);
+    } catch (error) {
+      throw new AgentRsaKeyPairError('AGENT_PRIVATE_KEY_ACL_APPLY_FAILED', 'Could not secure the newly created Agent RSA private key. Fresh provisioning is aborted.', { cause: error });
+    }
 
     const loaded = loadAgentRsaKeyPair({ keysDir: paths.keysDir });
     return { ...loaded, created: true };
