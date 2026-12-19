@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const cp = require('child_process');
+const { applyStrictWindowsFileAcl, verifyStrictWindowsFileAcl } = require('./windowsFileAcl');
 
 class JournalSecretError extends Error {
   constructor(code, message) {
@@ -235,50 +236,13 @@ function unprotectSecret(protectedBuffer, entropyBuffer, options = {}) {
  * Strips inherited permissions.
  */
 function applyStrictAcl(filePath, options = {}) {
-  if (process.platform !== 'win32') {
-    return { success: true, skipped: true, reason: 'NON_WINDOWS' };
-  }
-
-  const userName = options.userName || process.env.USERNAME;
-  if (!userName) {
-    throw new JournalSecretError('ACL_LOCKDOWN_FAILED', 'Cannot determine current username for ACL lockdown.');
-  }
-
   try {
-    // 1. Remove inheritance and grant access exclusively to current user (Modify) and SYSTEM (Full Control)
-    cp.execFileSync('icacls.exe', [
-      filePath,
-      '/inheritance:r',
-      '/grant:r',
-      `${userName}:(M)`,
-      '/grant:r',
-      'SYSTEM:(F)'
-    ], {
-      encoding: 'utf8',
-      timeout: 5000,
-      windowsHide: true
-    });
-
-    // 2. Verify ACL immediately
-    const aclOut = cp.execFileSync('icacls.exe', [filePath], {
-      encoding: 'utf8',
-      timeout: 5000,
-      windowsHide: true
-    });
-
-    const hasUser = aclOut.includes(userName);
-    const hasSystem = aclOut.includes('SYSTEM');
-    const hasEveryone = aclOut.includes('Everyone');
-    const hasUsersGroup = aclOut.includes('BUILTIN\\Users');
-
-    if (!hasUser || !hasSystem || hasEveryone || hasUsersGroup) {
-      throw new JournalSecretError('ACL_VERIFICATION_FAILED', `ACL verification failed: unexpected permissions detected in icacls output: ${aclOut}`);
-    }
-
-    return { success: true, acl: aclOut.trim() };
+    return applyStrictWindowsFileAcl(filePath, options);
   } catch (err) {
-    if (err instanceof JournalSecretError) throw err;
-    throw new JournalSecretError('ACL_LOCKDOWN_FAILED', `Failed to apply restrictive NTFS ACL to ${filePath}: ${err.message}`);
+    throw new JournalSecretError(
+      err.code === 'ACL_VERIFICATION_FAILED' ? 'ACL_VERIFICATION_FAILED' : 'ACL_LOCKDOWN_FAILED',
+      `Failed to secure journal secret file ${filePath}: ${err.message}`
+    );
   }
 }
 
@@ -411,7 +375,14 @@ function loadSecret(options = {}) {
     );
   }
 
-  // 4. Read protected blob
+  // 4. Verify restrictive file permissions before reading protected secret material.
+  try {
+    verifyStrictWindowsFileAcl(secretPath, options);
+  } catch (err) {
+    throw new JournalSecretError('ACL_VERIFICATION_FAILED', `Journal secret ACL verification failed: ${err.message}`);
+  }
+
+  // 5. Read protected blob
   let protectedBuffer;
   try {
     protectedBuffer = fs.readFileSync(secretPath);
@@ -423,7 +394,7 @@ function loadSecret(options = {}) {
     throw new JournalSecretError('CORRUPT_SECRET_BLOB', `Journal secret file at ${secretPath} is empty or truncated.`);
   }
 
-  // 5. Unprotect using derived entropy
+  // 6. Unprotect using derived entropy
   const entropy = deriveEntropy(machineKey, installationId);
   return unprotectSecret(protectedBuffer, entropy, options);
 }
