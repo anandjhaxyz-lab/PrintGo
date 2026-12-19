@@ -179,6 +179,7 @@ jobs:
           NODE_ENV: test
           JWT_SECRET: test_jwt_secret_ci_2026
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/printgo_disposable_target?schema=public
+          INSTALLATION_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/printgo_disposable_target?schema=public
 
       - name: Run Ambiguous Job Resolution PostgreSQL Concurrency Tests
         run: npx jest tests/job_resolution_concurrency.integration.test.js --runInBand --forceExit
