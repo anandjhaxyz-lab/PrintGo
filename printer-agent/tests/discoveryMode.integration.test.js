@@ -3,6 +3,9 @@
 describe('PrintGo Discovery-Only Socket.IO integration', () => {
   const path = require('path');
   const fs = require('fs');
+  const testCrypto = require('crypto');
+  const testKeyPair = testCrypto.generateKeyPairSync('rsa', { modulusLength: 2048, publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
+  const alternateKeyPair = testCrypto.generateKeyPairSync('rsa', { modulusLength: 2048, publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
 
   let mockSocket;
   let mockListeners;
@@ -12,6 +15,11 @@ describe('PrintGo Discovery-Only Socket.IO integration', () => {
   let mockJournal;
   let mockWriteFileSync;
   let mockUnlinkSync;
+  let mockDiscoverWindowsPrinters;
+  let mockStatusFromInventory;
+  let mockGenerateKeyPair;
+  let mockJournalConstructor;
+  let moduleLoadError;
   let agent;
   let originalEnv;
   let originalProcessListeners;
@@ -40,6 +48,9 @@ describe('PrintGo Discovery-Only Socket.IO integration', () => {
     mockAxiosGet = jest.fn();
     mockQueueEnqueue = jest.fn();
     mockJournal = { markerPath: 'integration-test-journal', isCorrupted: false, secret: Buffer.alloc(32, 1), getJob: jest.fn(), recordReceived: jest.fn(), recordDispatchIntent: jest.fn(), recordSpoolerAccepted: jest.fn(), recordCompleted: jest.fn() };
+    mockGenerateKeyPair = jest.fn();
+    mockJournalConstructor = jest.fn().mockImplementation(() => mockJournal);
+    moduleLoadError = null;
 
     originalProcessListeners = {
       uncaughtException: process.listeners('uncaughtException'),
@@ -60,16 +71,12 @@ describe('PrintGo Discovery-Only Socket.IO integration', () => {
     }));
     jest.doMock('node-forge', () => ({
       pki: {
-        rsa: { generateKeyPair: jest.fn() },
+        rsa: { generateKeyPair: mockGenerateKeyPair },
         publicKeyToPem: jest.fn(),
         privateKeyToPem: jest.fn()
       }
     }), { virtual: true });
-    jest.doMock('../src/journal', () => jest.fn().mockImplementation(() => mockJournal));
-    jest.doMock('../src/spooler', () => jest.fn().mockImplementation(() => ({
-      checkPrinterStatus: jest.fn(),
-      startPollingJob: jest.fn()
-    })));
+    jest.doMock('../src/journal', () => mockJournalConstructor);
     jest.doMock('../src/printerDeviceQueue', () => ({
       PrinterDeviceQueue: jest.fn().mockImplementation(() => ({
         enqueue: mockQueueEnqueue
@@ -83,22 +90,59 @@ describe('PrintGo Discovery-Only Socket.IO integration', () => {
       }))
     }));
 
-    jest.spyOn(fs, 'existsSync').mockReturnValue(true);
+    const testName = expect.getState().currentTestName || '';
+    const pubPath = path.join(__dirname, '..', 'keys', 'public.pem');
+    const privPath = path.join(__dirname, '..', 'keys', 'private.pem');
+    const freshProvisioningStatePath = path.join(__dirname, '..', 'data', '.fresh_provisioning_in_progress');
+    jest.spyOn(fs, 'existsSync').mockImplementation((filePath) => {
+      if (filePath === freshProvisioningStatePath) return false;
+      if (filePath === pubPath) return !testName.includes('public-missing') && !testName.includes('both-missing');
+      if (filePath === privPath) return !testName.includes('private-missing') && !testName.includes('both-missing');
+      return true;
+    });
     const originalReadFileSync = fs.readFileSync.bind(fs);
     jest.spyOn(fs, 'readFileSync').mockImplementation((filePath, ...args) => {
       if (filePath === path.join(__dirname, '..', 'keys', 'public.pem') ||
           filePath === path.join(__dirname, '..', 'keys', 'private.pem')) {
-        return filePath.endsWith('public.pem')
-          ? '-----BEGIN PUBLIC KEY-----\nintegration-test-public-key\n-----END PUBLIC KEY-----'
-          : '-----BEGIN PRIVATE KEY-----\nintegration-test-private-key\n-----END PRIVATE KEY-----';
+        if (filePath === pubPath) {
+          if (testName.includes('empty-public')) return '';
+          if (testName.includes('invalid-pem')) return 'not-a-pem';
+          return testKeyPair.publicKey;
+        }
+        if (filePath === privPath) {
+          if (testName.includes('empty-private')) return '';
+          return testName.includes('mismatched-pair') ? alternateKeyPair.privateKey : testKeyPair.privateKey;
+        }
       }
       return originalReadFileSync(filePath, ...args);
     });
 
-    mockWriteFileSync = jest.spyOn(fs, 'writeFileSync');
+    mockWriteFileSync = jest.spyOn(fs, 'writeFileSync').mockImplementation(() => {});
     mockUnlinkSync = jest.spyOn(fs, 'unlinkSync');
 
-    agent = require('../index');
+    mockDiscoverWindowsPrinters = jest.fn().mockResolvedValue([{
+      windowsPrinterName: 'EPSON L6460 Series',
+      driverName: 'EPSON L6460 Series',
+      portName: 'USB001',
+      connectionType: 'USB',
+      printerStatus: 3,
+      extendedPrinterStatus: 2,
+      detectedErrorState: 0,
+      extendedDetectedErrorState: 0,
+      workOffline: false
+    }]);
+    mockStatusFromInventory = jest.fn();
+    jest.doMock('../src/windowsPrinterDiscovery', () => ({
+      discoverWindowsPrinters: mockDiscoverWindowsPrinters,
+      normalizeDiscoveryTimeoutMs: jest.fn(() => 30000)
+    }));
+    jest.doMock('../src/spooler', () => jest.fn().mockImplementation(() => ({
+      checkPrinterStatus: jest.fn(),
+      checkPrinterStatusFromInventory: mockStatusFromInventory,
+      startPollingJob: jest.fn()
+    })));
+
+    try { agent = require('../index'); } catch (error) { moduleLoadError = error; }
   });
 
   afterEach(() => {
@@ -229,5 +273,76 @@ describe('PrintGo Discovery-Only Socket.IO integration', () => {
 
     expect(emittedCalls.map(([event]) => event)).not.toContain('job_reconciliation_report');
     expect(mockJournal.getJob).not.toHaveBeenCalled();
+  });
+
+  test('Discovery-Only keeps Windows inventory reporting and fleet status telemetry active', async () => {
+    triggerSocketEvent('connect');
+    triggerSocketEvent('printer_agent_hello_ack', {
+      accepted: true,
+      supportsMultiPrinter: true,
+      protocolVersion: 1,
+      machineId: 'machine-discovery-only-test',
+      maxPrinters: 10
+    });
+
+    await triggerSocketEvent('printer_device_registry', {
+      protocolVersion: 1,
+      machineId: 'machine-discovery-only-test',
+      issuedAt: new Date().toISOString(),
+      devices: [{
+        id: 'device-epson-test',
+        displayName: 'EPSON L6460 Series',
+        windowsPrinterName: 'EPSON L6460 Series',
+        portName: 'USB001',
+        connectionType: 'USB',
+        status: 'ACTIVE',
+        approvedAt: '2026-01-01T00:00:00.000Z',
+        sortOrder: 1
+      }]
+    });
+
+    expect(mockDiscoverWindowsPrinters).toHaveBeenCalledTimes(1);
+    expect(mockSocket.emit).toHaveBeenCalledWith('printer_inventory_report', expect.objectContaining({
+      protocolVersion: 1,
+      discoveredPrinters: expect.arrayContaining([
+        expect.objectContaining({ windowsPrinterName: 'EPSON L6460 Series' })
+      ])
+    }));
+    expect(agent.discoveryModeConfig.isDiscoveryOnly).toBe(true);
+
+    jest.advanceTimersByTime(60000);
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(mockDiscoverWindowsPrinters).toHaveBeenCalledTimes(2);
+    expect(mockStatusFromInventory).toHaveBeenCalledWith(
+      mockSocket,
+      expect.objectContaining({ windowsPrinterName: 'EPSON L6460 Series' })
+    );
+    expect(mockQueueEnqueue).not.toHaveBeenCalled();
+    expect(mockAxiosGet).not.toHaveBeenCalled();
+    expect(mockExecFile).not.toHaveBeenCalled();
+  });
+
+
+  test.each([
+    ['public-missing'],
+    ['private-missing'],
+    ['both-missing'],
+    ['empty-public'],
+    ['empty-private'],
+    ['invalid-pem'],
+    ['mismatched-pair']
+  ])('Agent RSA fail-closed: %s', () => {
+    expect(moduleLoadError).toBeInstanceOf(Error);
+    expect(moduleLoadError.message).toContain('[AGENT_KEYPAIR_');
+    expect(mockGenerateKeyPair).not.toHaveBeenCalled();
+    expect(mockWriteFileSync).not.toHaveBeenCalled();
+    expect(mockJournalConstructor).not.toHaveBeenCalled();
+    expect(mockSocket.emit).not.toHaveBeenCalled();
+    expect(mockQueueEnqueue).not.toHaveBeenCalled();
+    expect(mockAxiosGet).not.toHaveBeenCalled();
+    expect(mockExecFile).not.toHaveBeenCalled();
   });
 });

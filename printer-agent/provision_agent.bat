@@ -87,6 +87,34 @@ if "%~1"=="--force-reprovision" (
     exit /b 0
 )
 
+REM 5. Resume an interrupted genuine fresh installation (non-destructive)
+if "%~1"=="--resume-fresh-provisioning" (
+    echo.
+    echo ==============================================================
+    echo [RECOVERY] RESUMING AN INTERRUPTED FRESH INSTALLATION
+    echo ==============================================================
+    echo Recovery requires the signed .fresh_provisioning_in_progress state file.
+    echo Existing installation identity and job history are validated.
+    echo This does NOT force-reprovision or rotate existing keys.
+    echo.
+
+    node src\provision.js --resume-fresh-provisioning
+    set "RESUME_RESULT=!ERRORLEVEL!"
+
+    if !RESUME_RESULT! neq 0 (
+        echo.
+        echo [ERROR] Fresh provisioning recovery failed. Existing artifacts were preserved.
+        exit /b !RESUME_RESULT!
+    )
+
+    echo.
+    echo ==============================================================
+    echo [SUCCESS] Interrupted fresh provisioning resumed.
+    echo Verify the installation marker and journal before starting the Agent.
+    echo ==============================================================
+    echo.
+    exit /b 0
+)
 REM 5. Genuine Fresh Provisioning (Normal Path)
 echo Checking installation environment...
 node src/provision.js

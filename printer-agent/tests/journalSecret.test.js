@@ -45,6 +45,9 @@ const testProvisioningSid = 'S-1-5-21-1111111111-2222222222-3333333333-4444';
 
 const runTestProvisioning = (options = {}) => runProvisioning({
   ...options,
+  // Keep test RSA provisioning isolated from the shared agent/keys directory.
+  // Each test's dataDir is unique, so its generated key pair is unique too.
+  keysDir: options.keysDir || path.join(options.dataDir || path.dirname(options.journalPath), 'test-agent-keys'),
   currentSid: testProvisioningSid,
   expectedSid: testProvisioningSid,
   dpapiProvider: testDpapiProvider
