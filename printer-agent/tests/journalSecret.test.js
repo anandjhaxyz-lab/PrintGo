@@ -739,3 +739,40 @@ describe('WP-1: End-to-End Integration (Provisioning, Journal, and Dispatch Gate
     }
   });
 });
+
+
+const describeAclWindows = process.platform === 'win32' ? describe : describe.skip;
+describeAclWindows('Journal secret runtime ACL enforcement', () => {
+  let aclTempDir;
+
+  beforeEach(() => {
+    aclTempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'journal-secret-acl-runtime-'));
+  });
+
+  afterEach(() => {
+    if (aclTempDir && fs.existsSync(aclTempDir)) {
+      fs.rmSync(aclTempDir, { recursive: true, force: true });
+    }
+  });
+
+  test('runtime rejects an inherited ACL before attempting DPAPI unprotect', () => {
+    const secretPath = path.join(aclTempDir, '.journal_secret');
+    const markerPath = path.join(aclTempDir, '.installation_marker');
+    const sid = getCurrentWindowsSid();
+    fs.writeFileSync(secretPath, Buffer.from('protected-test-blob'));
+    fs.writeFileSync(markerPath, JSON.stringify({
+      installationId: 'acl-runtime-test',
+      securityContext: { userSid: sid }
+    }));
+    const dpapiProvider = { unprotect: jest.fn(() => Buffer.alloc(32)) };
+
+    expect(() => loadSecret({
+      secretPath,
+      markerPath,
+      machineKey: 'acl-test-machine-key',
+      currentSid: sid,
+      dpapiProvider
+    })).toThrow(expect.objectContaining({ code: 'ACL_VERIFICATION_FAILED' }));
+    expect(dpapiProvider.unprotect).not.toHaveBeenCalled();
+  });
+});
