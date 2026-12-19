@@ -92,6 +92,10 @@ const setupSockets = (io) => {
     logger.info(`A client connected: ${socket.id} (Type: ${socket.userType})`);
 
     if (socket.userType === 'printer') {
+      // RemoteSocket.data is the portable identity exposed by the Redis adapter.
+      socket.data = socket.data || {};
+      socket.data.userType = socket.userType;
+      socket.data.machineId = socket.machineId;
       socket.join(`machine_${socket.machineId}`);
       // Notify the printer it successfully registered
       socket.emit('printer_registered_success', { machineId: socket.machineId, name: socket.machineName });
@@ -773,6 +777,34 @@ const setupSockets = (io) => {
       }
       if (socket.userType === 'printer' && socket.machineId) {
         try {
+          // Socket.IO removes the closing socket from its room before disconnect.
+          // Adapter lookup also sees replacement sockets on other backend instances.
+          const hasOtherActivePrinterSocket = async () => {
+            const activePrinterSockets = await io
+              .in(`machine_${socket.machineId}`)
+              .fetchSockets();
+            return activePrinterSockets.some((candidate) => {
+              const candidateUserType = candidate.data?.userType || candidate.userType;
+              const candidateMachineId = candidate.data?.machineId || candidate.machineId;
+              return candidate.id !== socket.id &&
+                candidateUserType === 'printer' &&
+                candidateMachineId === socket.machineId;
+            });
+          };
+
+          if (await hasOtherActivePrinterSocket()) {
+            logger.info(`Skipping stale printer disconnect broadcast for machine ${socket.machineId}; another Agent socket is active.`);
+            return;
+          }
+
+          // Allow a replacement Agent time to authenticate and join its machine room.
+          await new Promise((resolve) => setTimeout(resolve, 500));
+
+          if (await hasOtherActivePrinterSocket()) {
+            logger.info(`Skipping stale printer disconnect broadcast for machine ${socket.machineId}; replacement Agent became active during disconnect grace period.`);
+            return;
+          }
+
           const machine = await prisma.machine.findUnique({
             where: { id: socket.machineId }
           });

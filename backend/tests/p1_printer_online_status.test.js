@@ -264,7 +264,8 @@ describe('P1: Printer Online Status & Hardware Telemetry (Fail-Closed)', () => {
         to: jest.fn((room) => {
           if (room === 'admins') return mockAdminsRoom;
           return { emit: jest.fn() };
-        })
+        }),
+        in: jest.fn(() => ({ fetchSockets: jest.fn().mockResolvedValue([]) }))
       };
 
       // Save original prisma methods

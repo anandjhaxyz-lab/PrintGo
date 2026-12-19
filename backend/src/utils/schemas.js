@@ -154,6 +154,9 @@ const rotateMachineKeySchema = z.object({
     id: z.string().uuid(),
   }).strip(),
 });
+
+const testPrintSchema = z.object({ body: z.object({ reason: z.string().trim().min(10).max(500), idempotencyKey: z.string().trim().min(8).max(128).regex(/^[A-Za-z0-9_.:-]+$/) }).strict(), query: z.any(), params: z.object({ id: z.string().uuid() }).strip() });
+
 module.exports = {
   loginSchema,
   sessionSchema,
@@ -166,4 +169,5 @@ module.exports = {
   createSubscriptionSchema,
   cancelSubscriptionSchema,
   rotateMachineKeySchema,
+  testPrintSchema,
 };

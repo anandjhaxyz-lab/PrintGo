@@ -21,6 +21,7 @@ on:
       - release/production-promotion-20261202
       - release/phase4-qr-flow-2026-12-08
       - fix/pr105-windows-private-key-acl-hardening
+      - integration/rc-features-on-official-release-20261219
   workflow_dispatch:
   pull_request:
     branches:
@@ -141,6 +142,30 @@ jobs:
           NODE_ENV: test
           JWT_SECRET: test_jwt_secret_ci_2026
 
+      - name: Run Printer Socket Disconnect Guard Regression Tests
+        run: npx jest tests/printer_socket_disconnect_guard.test.js --runInBand --forceExit
+        env:
+          NODE_ENV: test
+          JWT_SECRET: test_jwt_secret_ci_2026
+
+      - name: Run Queue Dispatch and Test-Print Authorization Regression Tests
+        run: npx jest tests/p1_05_queue_concurrency.test.js tests/cashfree_test_job_controller.test.js tests/test_job_dispatch_isolation.test.js --runInBand --forceExit
+        env:
+          NODE_ENV: test
+          JWT_SECRET: test_jwt_secret_ci_2026
+
+      - name: Run Admin Diagnostic Test-Print Regression Tests
+        run: npx jest tests/admin_test_print.test.js tests/admin_test_print_queue_enqueue.test.js --runInBand --forceExit
+        env:
+          NODE_ENV: test
+          JWT_SECRET: test_jwt_secret_ci_2026
+
+      - name: Run Jobs Export Regression Tests
+        run: npx jest tests/jobs.test.js --runInBand --forceExit
+        env:
+          NODE_ENV: test
+          JWT_SECRET: test_jwt_secret_ci_2026
+
       - name: Run Last-Moment Printer Dispatch Authorization & PostgreSQL Row-Lock Tests
         run: npx jest tests/printer_device_dispatch_authorization.test.js tests/printer_device_lease_row_lock.integration.test.js --runInBand --forceExit
         env:
@@ -148,6 +173,26 @@ jobs:
           JWT_SECRET: test_jwt_secret_ci_2026
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/printgo_disposable_target?schema=public
 
+      - name: Run Installation Enrollment PostgreSQL Concurrency Tests
+        run: npx jest tests/installationConcurrency.integration.test.js --runInBand --forceExit
+        env:
+          NODE_ENV: test
+          JWT_SECRET: test_jwt_secret_ci_2026
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/printgo_disposable_target?schema=public
+
+      - name: Run Ambiguous Job Resolution PostgreSQL Concurrency Tests
+        run: npx jest tests/job_resolution_concurrency.integration.test.js --runInBand --forceExit
+        env:
+          NODE_ENV: test
+          JWT_SECRET: test_jwt_secret_ci_2026
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/printgo_disposable_target?schema=public
+
+      - name: Run Reconciliation Worker Fencing & Durable Intent Tests
+        run: npx jest tests/wp15_8id_fencing_worker.test.js --runInBand --forceExit
+        env:
+          NODE_ENV: test
+          JWT_SECRET: test_jwt_secret_ci_2026
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/printgo_disposable_target?schema=public
       - name: Run Admin Printer Disable/Remap Lease Tests
         run: npx jest tests/printer_device_admin.test.js --runInBand --forceExit
         env:

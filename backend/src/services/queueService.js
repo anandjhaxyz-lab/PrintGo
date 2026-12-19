@@ -198,6 +198,32 @@ if (!useRedis) {
 
 let globalIo = null;
 
+/** Only an auditable SUPERADMIN diagnostic job may cross the isTest worker boundary. */
+const isAuthorizedAdminDiagnosticTestJob = async (job) => {
+  if (!job || job.isTest !== true || !job.id || !job.machineId || !job.printerDeviceId || !job.printerWindowsQueueName) return false;
+  let snapshot;
+  try { snapshot = JSON.parse(job.pricingSnapshot || 'null'); } catch { return false; }
+  if (!snapshot || snapshot.diagnosticType !== 'ADMIN_PRINTER_DEVICE_TEST_PRINT' || snapshot.nonCommercial !== true ||
+      snapshot.machineId !== job.machineId || snapshot.printerDeviceId !== job.printerDeviceId ||
+      snapshot.windowsPrinterName !== job.printerWindowsQueueName || typeof snapshot.idempotencyKey !== 'string' || !snapshot.idempotencyKey.trim() ||
+      job.cost !== 0 || job.customerId !== null || job.paymentId !== null || job.paymentMode !== null ||
+      job.color !== 'bw' || job.duplex !== 'single' || job.copies !== 1 || job.pagesToPrint !== 1 || job.paperSize !== 'A4') return false;
+  if (typeof prisma.activityLog?.findMany !== 'function') return false;
+  const needle = JSON.stringify({ shortId: job.shortId }).slice(1, -1);
+  const records = await prisma.activityLog.findMany({ where: { action: 'ADMIN_TEST_PRINT_CREATED', machineId: job.machineId,
+    details: { contains: needle } }, include: { user: { select: { role: true } } },
+    orderBy: { createdAt: 'desc' }, take: 5 });
+  return records.some((record) => {
+    if (!record || !record.details) return false;
+    try {
+      const details = JSON.parse(record.details);
+      return Boolean(record.userId && record.user?.role === 'SUPERADMIN' && details.shortId === job.shortId && details.printJobId === job.id &&
+        details.printerDeviceId === job.printerDeviceId && details.windowsPrinterName === job.printerWindowsQueueName &&
+        details.idempotencyKey === snapshot.idempotencyKey && typeof details.reason === 'string' && details.reason.trim().length >= 10);
+    } catch { return false; }
+  });
+};
+
 const processJob = async (shortId) => {
   try {
     const dbJob = await prisma.printJob.findUnique({
@@ -209,8 +235,9 @@ const processJob = async (shortId) => {
     // Test jobs may exercise payment/order flows, but must never enter the
     // physical print pipeline. Enforce this at the worker boundary so webhook,
     // polling, admin retry, recovery and direct queue callers all fail closed.
-    if (dbJob.isTest === true) {
-      console.warn(`Test job ${shortId}: physical print dispatch is prohibited; skipping queue worker.`);
+    // Test jobs are blocked unless their exact diagnostic metadata and durable SUPERADMIN audit marker match.
+    if (dbJob.isTest === true && !(await isAuthorizedAdminDiagnosticTestJob(dbJob))) {
+      console.warn('Test job ' + shortId + ': no valid Admin diagnostic authorization; physical print dispatch refused.');
       return;
     }
 
@@ -248,6 +275,12 @@ const processJob = async (shortId) => {
         await failBlockedDeviceDispatch(dbJob, 'WAITING', blockedCode, blockedReason);
         return;
       }
+    }
+
+    // A missing Socket.IO publisher must be detected before the atomic claim.
+    // Otherwise the job can be stranded in PRINTING without ever reaching an Agent.
+    if (!globalIo || typeof globalIo.to !== 'function') {
+      return { outcome: 'NOT_DISPATCHED', dispatched: false, reason: 'SOCKET_IO_UNAVAILABLE' };
     }
 
     // Validate state transition using state machine
@@ -412,6 +445,37 @@ const initWorker = async (io) => {
   }
 };
 
+/**
+ * Durably enqueue and verify a single Admin diagnostic print. Redis-only:
+ * never fall back to direct in-memory dispatch without a verified outcome.
+ */
+const enqueueTestPrintWithVerification = async (shortId, io) => {
+  if (io) globalIo = io;
+  const deterministicJobId = 'print_' + shortId;
+  if (!useRedis || !printQueue) return { outcome: 'QUEUE_UNAVAILABLE', dispatchState: 'WAITING', retryable: true, queueJobId: deterministicJobId, error: 'Durable print queue is not ready; diagnostic dispatch refused.' };
+  const withTimeout = (promise, label) => {
+    let timeoutId;
+    return Promise.race([promise, new Promise((_, reject) => { timeoutId = setTimeout(() => reject(new Error('Redis queue ' + label + ' timed out after 2500ms')), 2500); })]).finally(() => { if (timeoutId) clearTimeout(timeoutId); });
+  };
+  const classify = async (queueJob, isExisting) => {
+    if (!queueJob) return { outcome: 'UNVERIFIED', dispatchState: 'UNKNOWN', retryable: true, queueJobId: deterministicJobId, reason: 'Queue item was not found during verification.' };
+    if (queueJob.data?.shortId !== shortId) return { outcome: 'AMBIGUOUS', dispatchState: 'QUEUE_JOB_MISMATCH', retryable: false, queueJobId: deterministicJobId, reason: 'Queue payload does not match the diagnostic job.' };
+    const state = await withTimeout(queueJob.getState(), 'state lookup');
+    if (['waiting', 'delayed', 'active', 'waiting-children'].includes(state)) return { outcome: isExisting ? 'ALREADY_QUEUED' : 'ENQUEUED', dispatchState: state === 'active' ? 'ACTIVE' : 'QUEUED', retryable: false, queueJobId: deterministicJobId, queueState: state };
+    if (state === 'completed') return { outcome: 'QUEUE_WORKER_COMPLETED', dispatchState: 'WORKER_COMPLETED', retryable: false, queueJobId: deterministicJobId, queueState: state };
+    if (state === 'failed') return { outcome: 'FAILED_IN_QUEUE', dispatchState: 'QUEUE_FAILED', retryable: false, queueJobId: deterministicJobId, queueState: state, failedReason: queueJob.failedReason || 'Previous queue job failed.' };
+    return { outcome: 'AMBIGUOUS', dispatchState: 'UNKNOWN', retryable: true, queueJobId: deterministicJobId, queueState: state, reason: 'Unexpected BullMQ state: ' + state };
+  };
+  try {
+    const existing = await withTimeout(printQueue.getJob(deterministicJobId), 'lookup');
+    if (existing) return await classify(existing, true);
+    await withTimeout(printQueue.add('printJob', { shortId }, { jobId: deterministicJobId, attempts: 1, removeOnComplete: true, removeOnFail: false }), 'enqueue');
+    const verified = await withTimeout(printQueue.getJob(deterministicJobId), 'post-enqueue lookup');
+    return await classify(verified, false);
+  } catch (error) {
+    return { outcome: 'QUEUE_UNAVAILABLE', dispatchState: 'WAITING', retryable: true, queueJobId: deterministicJobId, error: error.message };
+  }
+};
 const startPrintingProcess = async (shortId, io) => {
   if (io) globalIo = io;
 
@@ -892,7 +956,9 @@ const _setQueueForTesting = (mockQueue, isRedis, io) => {
 
 module.exports = {
   processJob,
+  isAuthorizedAdminDiagnosticTestJob,
   startPrintingProcess,
+  enqueueTestPrintWithVerification,
   calculateEstimatedWaitTime,
   initWorker,
   cleanupAbandonedJobs,

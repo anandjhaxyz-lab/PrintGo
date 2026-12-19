@@ -29,7 +29,8 @@ jest.mock('../src/utils/prisma', () => ({
     updateMany: (...args) => mockUpdateMany(...args),
     findUnique: (...args) => mockFindUnique(...args),
     update: (...args) => mockUpdate(...args)
-  }
+  },
+  activityLog: { findMany: jest.fn().mockResolvedValue([]) }
 }));
 
 // Capture the durable-queue contract before loading queueService.
@@ -312,7 +313,58 @@ describe('P1-05: Queue Dispatch & Concurrency Safety', () => {
     expect(mockFindUnique).not.toHaveBeenCalled();
     expect(emittedEvents).toHaveLength(0);
   });
-  test('10. Post-claim missing document transitions claimed job to FAILED and skips dispatch', async () => {
+  test('10. Unmarked isTest jobs remain blocked at the worker boundary', async () => {
+    const shortId = 'test_unmarked_10';
+    mockFindUnique.mockResolvedValueOnce({ id: 'job-test-unmarked', shortId, status: 'WAITING', isTest: true,
+      machineId: 'machine_eps_01', printerDeviceId: 'device-1', printerWindowsQueueName: 'EPSON L6460',
+      pricingSnapshot: JSON.stringify({ isTest: true, nonCommercial: true }), document: { filename: 'uploads/test.pdf', originalName: 'test.pdf' } });
+    await queueService.processJob(shortId);
+    expect(mockUpdateMany).not.toHaveBeenCalled(); expect(emittedEvents).toHaveLength(0);
+  });
+
+  test('11. Admin diagnostic job requires exact matching durable audit marker before dispatch', async () => {
+    const previousFlag = process.env.ENABLE_MULTI_PRINTER_DISPATCH;
+    process.env.ENABLE_MULTI_PRINTER_DISPATCH = 'true';
+    try {
+      const shortId = 'test_admin_diag_11';
+    const job = { id: 'job-test-admin-diag', shortId, status: 'WAITING', isTest: true, machineId: 'machine_eps_01',
+      cost: 0, customerId: null, paymentId: null, paymentMode: null, color: 'bw', duplex: 'single', copies: 1, pagesToPrint: 1, paperSize: 'A4',
+      printerDeviceId: 'device-1', printerWindowsQueueName: 'EPSON L6460',
+      printerDevice: { id: 'device-1', machineId: 'machine_eps_01', status: 'ACTIVE', approvedAt: new Date(), windowsPrinterName: 'EPSON L6460' },
+      pricingSnapshot: JSON.stringify({
+        diagnosticType: 'ADMIN_PRINTER_DEVICE_TEST_PRINT', nonCommercial: true, machineId: 'machine_eps_01',
+        printerDeviceId: 'device-1', windowsPrinterName: 'EPSON L6460', idempotencyKey: 'diag-key-123' }),
+      document: { filename: 'uploads/diagnostic.pdf', originalName: 'diagnostic.pdf' } };
+    mockFindUnique.mockResolvedValueOnce(job).mockResolvedValueOnce(job);
+    const prisma = require('../src/utils/prisma');
+    prisma.activityLog.findMany.mockResolvedValueOnce([{ userId: 'superadmin-1', user: { role: 'SUPERADMIN' }, details: JSON.stringify({ shortId,
+      printJobId: job.id, printerDeviceId: job.printerDeviceId, windowsPrinterName: job.printerWindowsQueueName,
+      idempotencyKey: 'diag-key-123', reason: 'Routine printer hardware test' }) }]);
+    mockUpdateMany.mockResolvedValueOnce({ count: 1 }); await queueService.processJob(shortId);
+    expect(prisma.activityLog.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ action: 'ADMIN_TEST_PRINT_CREATED', machineId: job.machineId }) }));
+    expect(emittedEvents.filter((event) => event.event === 'physical_print_job')).toHaveLength(1);
+    } finally {
+      if (previousFlag === undefined) delete process.env.ENABLE_MULTI_PRINTER_DISPATCH;
+      else process.env.ENABLE_MULTI_PRINTER_DISPATCH = previousFlag;
+    }
+  });
+
+  test('12. Admin diagnostic audit mismatch refuses physical dispatch', async () => {
+    const shortId = 'test_admin_diag_bad_12';
+    const job = { id: 'job-test-admin-diag-bad', shortId, status: 'WAITING', isTest: true, machineId: 'machine_eps_01',
+      printerDeviceId: 'device-1', printerWindowsQueueName: 'EPSON L6460', pricingSnapshot: JSON.stringify({
+        diagnosticType: 'ADMIN_PRINTER_DEVICE_TEST_PRINT', nonCommercial: true, machineId: 'machine_eps_01',
+        printerDeviceId: 'device-1', windowsPrinterName: 'EPSON L6460', idempotencyKey: 'diag-key-123' }),
+      document: { filename: 'uploads/diagnostic.pdf', originalName: 'diagnostic.pdf' } };
+    mockFindUnique.mockResolvedValueOnce(job);
+    const prisma = require('../src/utils/prisma');
+    prisma.activityLog.findMany.mockResolvedValueOnce([{ userId: 'superadmin-1', user: { role: 'SUPERADMIN' }, details: JSON.stringify({ shortId,
+      printJobId: 'different-job-id', printerDeviceId: job.printerDeviceId, windowsPrinterName: job.printerWindowsQueueName,
+      idempotencyKey: 'diag-key-123', reason: 'Routine printer hardware test' }) }]);
+    await queueService.processJob(shortId); expect(mockUpdateMany).not.toHaveBeenCalled(); expect(emittedEvents).toHaveLength(0);
+  });
+
+  test('13. Post-claim missing document transitions claimed job to FAILED and skips dispatch', async () => {
     const shortId = 'job_nodoc_10';
 
     mockUpdateMany.mockResolvedValueOnce({ count: 1 });
@@ -336,7 +388,7 @@ describe('P1-05: Queue Dispatch & Concurrency Safety', () => {
     expect(emittedEvents).toHaveLength(0);
   });
 
-  test('11. Post-claim missing machineId transitions claimed job to FAILED and skips dispatch', async () => {
+  test('14. Post-claim missing machineId transitions claimed job to FAILED and skips dispatch', async () => {
     const shortId = 'job_nomach_11';
 
     mockUpdateMany.mockResolvedValueOnce({ count: 1 });
@@ -363,7 +415,7 @@ describe('P1-05: Queue Dispatch & Concurrency Safety', () => {
     expect(emittedEvents).toHaveLength(0);
   });
 
-  test('12. Post-claim socket emission failure preserves ambiguous-job safety and rethrows', async () => {
+  test('15. Post-claim socket emission failure preserves ambiguous-job safety and rethrows', async () => {
     const shortId = 'job_sockerr_12';
 
     mockUpdateMany.mockResolvedValueOnce({ count: 1 });
