@@ -28,7 +28,7 @@ function runPowerShell(script, options = {}) {
     script
   ], {
     encoding: 'utf8',
-    timeout: options.timeout || 10000,
+    timeout: options.timeout || 30000,
     windowsHide: true,
     maxBuffer: 1024 * 1024
   }).trim();

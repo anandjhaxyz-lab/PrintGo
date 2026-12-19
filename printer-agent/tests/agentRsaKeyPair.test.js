@@ -9,6 +9,7 @@ const {
   loadAgentRsaKeyPair,
   provisionAgentRsaKeyPair
 } = require('../src/agentRsaKeyPair');
+const { applyStrictWindowsFileAcl } = require('../src/windowsFileAcl');
 
 describe('Agent E2EE RSA keypair provisioning and validation', () => {
   let tempDir;
@@ -67,7 +68,9 @@ describe('Agent E2EE RSA keypair provisioning and validation', () => {
   test('runtime loading refuses empty or malformed PEM contents', () => {
     fs.mkdirSync(keysDir, { recursive: true });
     fs.writeFileSync(path.join(keysDir, 'public.pem'), '');
-    fs.writeFileSync(path.join(keysDir, 'private.pem'), 'not-a-private-key');
+    const privateKeyPath = path.join(keysDir, 'private.pem');
+    fs.writeFileSync(privateKeyPath, 'not-a-private-key');
+    applyStrictWindowsFileAcl(privateKeyPath);
     expect(() => loadAgentRsaKeyPair({ keysDir })).toThrow(
       expect.objectContaining({ code: 'AGENT_KEYPAIR_INVALID' })
     );
@@ -86,7 +89,9 @@ describe('Agent E2EE RSA keypair provisioning and validation', () => {
       privateKeyEncoding: { type: 'pkcs8', format: 'pem' }
     });
     fs.writeFileSync(path.join(keysDir, 'public.pem'), one.publicKey);
-    fs.writeFileSync(path.join(keysDir, 'private.pem'), two.privateKey);
+    const privateKeyPath = path.join(keysDir, 'private.pem');
+    fs.writeFileSync(privateKeyPath, two.privateKey);
+    applyStrictWindowsFileAcl(privateKeyPath);
     expect(() => loadAgentRsaKeyPair({ keysDir })).toThrow(
       expect.objectContaining({ code: 'AGENT_KEYPAIR_INVALID' })
     );
@@ -100,7 +105,9 @@ describe('Agent E2EE RSA keypair provisioning and validation', () => {
       privateKeyEncoding: { type: 'pkcs8', format: 'pem' }
     });
     fs.writeFileSync(path.join(keysDir, 'public.pem'), pair.publicKey);
-    fs.writeFileSync(path.join(keysDir, 'private.pem'), pair.privateKey);
+    const privateKeyPath = path.join(keysDir, 'private.pem');
+    fs.writeFileSync(privateKeyPath, pair.privateKey);
+    applyStrictWindowsFileAcl(privateKeyPath);
     expect(() => loadAgentRsaKeyPair({ keysDir })).toThrow(
       expect.objectContaining({ code: 'AGENT_KEYPAIR_INVALID' })
     );
@@ -141,6 +148,18 @@ describe('Agent E2EE RSA keypair provisioning and validation', () => {
 
 const isWindows = process.platform === 'win32';
 (isWindows ? describe : describe.skip)('Agent RSA private-key NTFS ACL integration', () => {
+  let tempDir;
+  let keysDir;
+
+  beforeEach(() => {
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-rsa-acl-'));
+    keysDir = path.join(tempDir, 'keys');
+  });
+
+  afterEach(() => {
+    if (tempDir && fs.existsSync(tempDir)) fs.rmSync(tempDir, { recursive: true, force: true });
+  });
+
   test('fresh provisioning applies restrictive ACL and runtime verifies it', () => {
     const result = provisionAgentRsaKeyPair({ keysDir });
     expect(result.created).toBe(true);
