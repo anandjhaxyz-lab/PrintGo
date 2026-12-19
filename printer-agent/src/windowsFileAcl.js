@@ -10,8 +10,10 @@ class WindowsFileAclError extends Error {
   }
 }
 
-const USER_MODIFY = 197055;
-const SYSTEM_FULL_CONTROL = 2032127;
+// Windows file ACEs normally include Synchronize in addition to the requested file rights.
+const SYNCHRONIZE = 1048576;
+const USER_MODIFY = 197055 | SYNCHRONIZE;
+const SYSTEM_FULL_CONTROL = 2032127 | SYNCHRONIZE;
 
 function encodePowerShellString(value) {
   return Buffer.from(String(value), 'utf16le').toString('base64');
