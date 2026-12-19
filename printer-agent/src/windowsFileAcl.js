@@ -39,7 +39,8 @@ function getAclSnapshot(filePath, options = {}) {
   const script = [
     "$ErrorActionPreference = 'Stop'",
     "$p = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('" + encodedPath + "'))",
-    "$acl = Get-Acl -LiteralPath $p",
+    "$file = New-Object System.IO.FileInfo($p)",
+    "$acl = $file.GetAccessControl()",
     "$rules = @($acl.Access | ForEach-Object {",
     "  $sid = $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value",
     "  [pscustomobject]@{ Sid = $sid; Type = $_.AccessControlType.ToString(); Rights = [int]$_.FileSystemRights; Inherited = [bool]$_.IsInherited }",
@@ -116,7 +117,8 @@ function applyStrictWindowsFileAcl(filePath, options = {}) {
       "$systemRule = New-Object Security.AccessControl.FileSystemAccessRule($systemSid, [Security.AccessControl.FileSystemRights]::FullControl, [Security.AccessControl.AccessControlType]::Allow)",
       "$acl.AddAccessRule($userRule)",
       "$acl.AddAccessRule($systemRule)",
-      "Set-Acl -LiteralPath $p -AclObject $acl"
+      "$file = New-Object System.IO.FileInfo($p)",
+      "$file.SetAccessControl($acl)"
     ].join('; ');
     runPowerShell(script, options);
     const verified = verifyStrictWindowsFileAcl(filePath, options);
