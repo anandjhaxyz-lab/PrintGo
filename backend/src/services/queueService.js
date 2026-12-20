@@ -1,8 +1,10 @@
 const { Queue, Worker } = require('bullmq');
+const crypto = require('crypto');
 const { connection } = require('./redisClient');
 const prisma = require('../utils/prisma');
 const { isValidJobTransition } = require('../utils/stateMachine');
 const { isMultiPrinterDispatchEnabled } = require('../utils/multiPrinterDispatchPolicy');
+const { emitJobStatusChanged } = require('../utils/jobSocketEvents');
 
 const isCashAtCounterPayment = (job) =>
   String(job?.payment?.paymentMethod || '').toLowerCase() === 'cash' ||
@@ -32,7 +34,10 @@ const failBlockedDeviceDispatch = async (job, expectedStatus, code, reason) => {
       status: expectedStatus,
       printerDeviceId: job.printerDeviceId
     },
-    data: { status: terminalStatus }
+    data: {
+      status: terminalStatus,
+      ...(expectedStatus === 'WAITING' ? { reservedForRetry: false } : {})
+    }
   });
   if (updateResult.count !== 1) {
     console.warn(`Job ${job.shortId}: dispatch failure was not applied because its state/binding changed concurrently.`);
@@ -53,15 +58,12 @@ const failBlockedDeviceDispatch = async (job, expectedStatus, code, reason) => {
     console.error(`Job ${job.shortId}: could not write dispatch refusal history:`, historyError.message);
   }
 
-  const statusEvent = { id: job.id, shortId: job.shortId, status: terminalStatus, error: reason, code };
   if (globalIo) {
-    if (job.machineId) globalIo.to(`machine_${job.machineId}`).emit('job_status_changed', statusEvent);
-    globalIo.to(`job_${job.shortId}`).emit('job_status_changed', statusEvent);
-    if (job.machine?.companyId) {
-      globalIo.to(`company_${job.machine.companyId}`).emit('job_status_changed', statusEvent);
-    }
-    globalIo.to('superadmins').emit('job_status_changed', statusEvent);
-    globalIo.to('admins').emit('job_status_changed', statusEvent);
+    emitJobStatusChanged(globalIo, job, {
+      status: terminalStatus,
+      error: reason,
+      code
+    });
   }
 
   if (job.paymentId && job.payment?.status === 'SUCCESS') {
@@ -197,9 +199,13 @@ if (!useRedis) {
 }
 
 let globalIo = null;
+const MAINTENANCE_SWEEP_INTERVAL_MS = 15 * 60 * 1000;
+let cleanupTimer = null;
+let maintenanceSweepInFlight = false;
+let strandedReconcileInFlight = false;
 
 /** Only an auditable SUPERADMIN diagnostic job may cross the isTest worker boundary. */
-const isAuthorizedAdminDiagnosticTestJob = async (job) => {
+const isAuthorizedAdminDiagnosticTestJob = async (job, dbClient = prisma) => {
   if (!job || job.isTest !== true || !job.id || !job.machineId || !job.printerDeviceId || !job.printerWindowsQueueName) return false;
   let snapshot;
   try { snapshot = JSON.parse(job.pricingSnapshot || 'null'); } catch { return false; }
@@ -208,9 +214,12 @@ const isAuthorizedAdminDiagnosticTestJob = async (job) => {
       snapshot.windowsPrinterName !== job.printerWindowsQueueName || typeof snapshot.idempotencyKey !== 'string' || !snapshot.idempotencyKey.trim() ||
       job.cost !== 0 || job.customerId !== null || job.paymentId !== null || job.paymentMode !== null ||
       job.color !== 'bw' || job.duplex !== 'single' || job.copies !== 1 || job.pagesToPrint !== 1 || job.paperSize !== 'A4') return false;
-  if (typeof prisma.activityLog?.findMany !== 'function') return false;
+  const activityLogRepo = dbClient?.activityLog && typeof dbClient.activityLog.findMany === 'function'
+    ? dbClient.activityLog
+    : prisma.activityLog;
+  if (typeof activityLogRepo?.findMany !== 'function') return false;
   const needle = JSON.stringify({ shortId: job.shortId }).slice(1, -1);
-  const records = await prisma.activityLog.findMany({ where: { action: 'ADMIN_TEST_PRINT_CREATED', machineId: job.machineId,
+  const records = await activityLogRepo.findMany({ where: { action: 'ADMIN_TEST_PRINT_CREATED', machineId: job.machineId,
     details: { contains: needle } }, include: { user: { select: { role: true } } },
     orderBy: { createdAt: 'desc' }, take: 5 });
   return records.some((record) => {
@@ -224,13 +233,20 @@ const isAuthorizedAdminDiagnosticTestJob = async (job) => {
   });
 };
 
-const processJob = async (shortId) => {
+const MAX_PRINT_ATTEMPTS = 3;
+
+const processJob = async (shortId, options = {}) => {
   try {
     const dbJob = await prisma.printJob.findUnique({
       where: { shortId },
-      include: { document: true, printerDevice: true, payment: true }
+      include: {
+        document: true,
+        printerDevice: true,
+        payment: true,
+        machine: { select: { id: true, name: true, companyId: true } }
+      }
     });
-    if (!dbJob) return;
+    if (!dbJob) return { success: false, code: 'JOB_NOT_FOUND', message: `Job ${shortId} not found` };
 
     // Test jobs may exercise payment/order flows, but must never enter the
     // physical print pipeline. Enforce this at the worker boundary so webhook,
@@ -238,7 +254,67 @@ const processJob = async (shortId) => {
     // Test jobs are blocked unless their exact diagnostic metadata and durable SUPERADMIN audit marker match.
     if (dbJob.isTest === true && !(await isAuthorizedAdminDiagnosticTestJob(dbJob))) {
       console.warn('Test job ' + shortId + ': no valid Admin diagnostic authorization; physical print dispatch refused.');
-      return;
+      return { success: false, code: 'UNAUTHORIZED_TEST_JOB', message: `Test job ${shortId} lacks Admin diagnostic authorization.` };
+    }
+
+    // The database reservation is strictly authoritative; stale BullMQ job data
+    // can never bypass or suppress payment attempt accounting.
+    const isAuthorizedRetry = Boolean(dbJob.reservedForRetry);
+
+    // UP-02: Fast fail-closed check for legacy unverified attempts
+    if (dbJob.legacyAttemptsUnknown || (dbJob.payment && dbJob.payment.legacyAttemptsUnknown)) {
+      console.warn(`Job ${shortId}: Legacy transaction has unverified historical attempts. Re-dispatch is disallowed under UP-02.`);
+      return {
+        success: false,
+        code: 'LEGACY_ATTEMPTS_EXHAUSTED',
+        message: `Job ${shortId} belongs to a legacy transaction with unverified historical attempts. Re-dispatch is disallowed under fail-closed policy UP-02.`,
+        attempts: MAX_PRINT_ATTEMPTS,
+        maxAttempts: MAX_PRINT_ATTEMPTS
+      };
+    }
+
+    // UP-02 Canonical Policy: Maximum 3 total authorized print attempts per transaction (including original)
+    const currentAttempts = dbJob.printAttempts || 0;
+    if (currentAttempts >= MAX_PRINT_ATTEMPTS) {
+      console.warn(`Job ${shortId}: Maximum print attempts reached (${currentAttempts}/${MAX_PRINT_ATTEMPTS}). Disallowing physical print dispatch.`);
+      return {
+        success: false,
+        code: 'MAX_PRINT_ATTEMPTS_EXCEEDED',
+        message: `Maximum ${MAX_PRINT_ATTEMPTS} print attempts exceeded for job ${shortId}. Current attempts: ${currentAttempts}.`,
+        attempts: currentAttempts,
+        maxAttempts: MAX_PRINT_ATTEMPTS
+      };
+    }
+
+    // Fast check on payment level if payment is already exhausted
+    if (dbJob.payment) {
+      const isExhausted = isAuthorizedRetry
+        ? (dbJob.payment.authorizedPrintAttempts || 0) > MAX_PRINT_ATTEMPTS
+        : (dbJob.payment.authorizedPrintAttempts || 0) >= MAX_PRINT_ATTEMPTS;
+
+      if (isExhausted) {
+        console.warn(`Payment ${dbJob.paymentId}: Transaction print attempts cap reached (${dbJob.payment.authorizedPrintAttempts}/${MAX_PRINT_ATTEMPTS}). Disallowing dispatch for job ${shortId}.`);
+        return {
+          success: false,
+          code: 'MAX_PRINT_ATTEMPTS_EXCEEDED',
+          message: `Maximum ${MAX_PRINT_ATTEMPTS} print attempts exceeded for payment transaction ${dbJob.paymentId}. Total attempts: ${dbJob.payment.authorizedPrintAttempts}.`,
+          attempts: dbJob.payment.authorizedPrintAttempts,
+          maxAttempts: MAX_PRINT_ATTEMPTS
+        };
+      }
+    }
+
+    // Paid commercial jobs require a linked SUCCESS payment. Explicitly free or
+    // test jobs may dispatch without a Payment row; any existing linked payment
+    // must still be SUCCESS.
+    const paymentRequired = (!Number.isFinite(Number(dbJob.cost)) || Number(dbJob.cost) > 0) && dbJob.isTest !== true;
+    if ((paymentRequired && (!dbJob.paymentId || !dbJob.payment || dbJob.payment.status !== 'SUCCESS')) ||
+        (dbJob.paymentId && (!dbJob.payment || dbJob.payment.status !== 'SUCCESS'))) {
+      return {
+        success: false,
+        code: 'PAYMENT_NOT_CONFIRMED',
+        message: `Job ${shortId} has no eligible confirmed payment; physical dispatch is blocked.`
+      };
     }
 
     // Device-bound jobs are dispatched only after the explicit feature gate and
@@ -273,7 +349,7 @@ const processJob = async (shortId) => {
 
       if (blockedCode) {
         await failBlockedDeviceDispatch(dbJob, 'WAITING', blockedCode, blockedReason);
-        return;
+        return { success: false, code: blockedCode, message: blockedReason };
       }
     }
 
@@ -286,33 +362,217 @@ const processJob = async (shortId) => {
     // Validate state transition using state machine
     if (!isValidJobTransition(dbJob.status, 'PRINTING')) {
       console.warn(`Job ${shortId}: cannot transition from ${dbJob.status} to PRINTING, skipping`);
-      return;
+      return {
+        success: false,
+        code: 'INVALID_TRANSITION',
+        message: `Job ${shortId}: cannot transition from ${dbJob.status} to PRINTING.`
+      };
     }
 
-    // Atomic test-and-set: guarantee exactly-once transition from WAITING to PRINTING
-    // Ensures concurrent dispatches, interruptions, and admin retries cannot duplicate physical prints
-    const updateResult = await prisma.printJob.updateMany({
-      where: {
-        shortId,
-        status: 'WAITING',
-        printerDeviceId: dbJob.printerDeviceId || null
-      },
-      data: { status: 'PRINTING' }
-    });
+    // Authoritative Database Transaction-level Atomic Reservation:
+    // Guarantees serialization across sibling jobs sharing the same paymentId,
+    // mutual exclusion with refunds, and atomic claim from WAITING to PRINTING.
+    const executeReservation = async (client) => {
+      if (dbJob.paymentId) {
+        if (typeof client.$executeRawUnsafe !== 'function') {
+          const err = new Error('Payment/refund concurrency lock could not be acquired; dispatch is blocked.');
+          err.code = 'PAYMENT_NOT_CONFIRMED';
+          throw err;
+        }
+        await client.$executeRawUnsafe(
+          `SELECT pg_advisory_xact_lock(hashtext('payment_refund_${dbJob.paymentId}'))`
+        );
 
-    if (updateResult.count === 0) {
-      console.warn(`Job ${shortId}: cannot claim WAITING lock (job is already printing or processed), skipping physical print dispatch`);
-      return;
+        if (!client.refund || typeof client.refund.findFirst !== 'function') {
+          const err = new Error('Refund eligibility could not be verified; dispatch is blocked.');
+          err.code = 'PAYMENT_NOT_CONFIRMED';
+          throw err;
+        }
+        const activeRefund = await client.refund.findFirst({
+          where: {
+            paymentId: dbJob.paymentId,
+            status: { in: ['SUCCESS', 'PROCESSING', 'PENDING'] }
+          }
+        });
+        if (activeRefund) {
+          const err = new Error(`Payment ${dbJob.paymentId} has an active or completed refund; dispatch is blocked.`);
+          err.code = 'PAYMENT_NOT_CONFIRMED';
+          throw err;
+        }
+
+        if (!isAuthorizedRetry) {
+          const payRes = await client.payment.updateMany({
+            where: {
+              id: dbJob.paymentId,
+              status: 'SUCCESS',
+              authorizedPrintAttempts: { lt: MAX_PRINT_ATTEMPTS },
+              legacyAttemptsUnknown: false
+            },
+            data: {
+              authorizedPrintAttempts: { increment: 1 }
+            }
+          });
+
+          if (payRes.count === 0) {
+            const currentPayment = await client.payment.findUnique({
+              where: { id: dbJob.paymentId },
+              select: { status: true, authorizedPrintAttempts: true, legacyAttemptsUnknown: true }
+            });
+            if (!currentPayment || currentPayment.status !== 'SUCCESS') {
+              const err = new Error(`Payment ${dbJob.paymentId} is not confirmed SUCCESS.`);
+              err.code = 'PAYMENT_NOT_CONFIRMED';
+              throw err;
+            }
+            if (currentPayment.legacyAttemptsUnknown) {
+              const err = new Error(`Payment transaction ${dbJob.paymentId} has unverified legacy attempt history.`);
+              err.code = 'LEGACY_ATTEMPTS_EXHAUSTED';
+              throw err;
+            }
+            const reservedAttempts = currentPayment.authorizedPrintAttempts ?? MAX_PRINT_ATTEMPTS;
+            const err = new Error(`Maximum ${MAX_PRINT_ATTEMPTS} print attempts exceeded for payment transaction ${dbJob.paymentId}. Total attempts: ${reservedAttempts}.`);
+            err.code = 'MAX_PRINT_ATTEMPTS_EXCEEDED';
+            err.attempts = reservedAttempts;
+            err.maxAttempts = MAX_PRINT_ATTEMPTS;
+            throw err;
+          }
+        } else {
+          const currentPayment = await client.payment.findUnique({
+            where: { id: dbJob.paymentId },
+            select: { status: true, authorizedPrintAttempts: true, legacyAttemptsUnknown: true }
+          });
+          if (!currentPayment || currentPayment.status !== 'SUCCESS') {
+            const err = new Error(`Payment ${dbJob.paymentId} is not confirmed SUCCESS.`);
+            err.code = 'PAYMENT_NOT_CONFIRMED';
+            throw err;
+          }
+          if (currentPayment.legacyAttemptsUnknown) {
+            const err = new Error(`Payment transaction ${dbJob.paymentId} has unverified legacy attempt history.`);
+            err.code = 'LEGACY_ATTEMPTS_EXHAUSTED';
+            throw err;
+          }
+          if ((currentPayment.authorizedPrintAttempts ?? 0) > MAX_PRINT_ATTEMPTS) {
+            const err = new Error(`Maximum ${MAX_PRINT_ATTEMPTS} print attempts exceeded for payment transaction ${dbJob.paymentId}. Total attempts: ${currentPayment.authorizedPrintAttempts}.`);
+            err.code = 'MAX_PRINT_ATTEMPTS_EXCEEDED';
+            err.attempts = currentPayment.authorizedPrintAttempts;
+            err.maxAttempts = MAX_PRINT_ATTEMPTS;
+            throw err;
+          }
+        }
+      }
+
+      // Atomically claim PrintJob WAITING -> PRINTING, increment printAttempts, and clear reservedForRetry
+      const jobRes = await client.printJob.updateMany({
+        where: {
+          shortId,
+          status: 'WAITING',
+          printerDeviceId: dbJob.printerDeviceId || null,
+          printAttempts: { lt: MAX_PRINT_ATTEMPTS },
+          legacyAttemptsUnknown: false
+        },
+        data: {
+          status: 'PRINTING',
+          printAttempts: { increment: 1 },
+          reservedForRetry: false
+        }
+      });
+
+      if (jobRes.count === 0) {
+        const err = new Error(`Cannot claim WAITING lock or maximum attempts reached for job ${shortId}.`);
+        err.code = 'DISPATCH_CLAIM_FAILED';
+        throw err;
+      }
+
+      const updated = await client.printJob.findUnique({
+        where: { shortId },
+        include: {
+          document: true,
+          printerDevice: true,
+          payment: true,
+          machine: { select: { id: true, name: true, companyId: true } }
+        }
+      });
+
+      return updated;
+    };
+
+    let updatedJob = null;
+    try {
+      if (typeof prisma.$transaction === 'function') {
+        updatedJob = await prisma.$transaction(async (tx) => {
+          return await executeReservation(tx);
+        }, { maxWait: 5000, timeout: 10000 });
+      } else {
+        updatedJob = await executeReservation(prisma);
+      }
+    } catch (resErr) {
+      if (resErr.code === 'MAX_PRINT_ATTEMPTS_EXCEEDED') {
+        console.warn(`Job ${shortId}: Transaction print attempts cap reached. Disallowing dispatch.`);
+        return {
+          success: false,
+          code: 'MAX_PRINT_ATTEMPTS_EXCEEDED',
+          message: resErr.message,
+          attempts: resErr.attempts || MAX_PRINT_ATTEMPTS,
+          maxAttempts: MAX_PRINT_ATTEMPTS
+        };
+      }
+      if (resErr.code === 'PAYMENT_NOT_CONFIRMED') {
+        console.warn(`Job ${shortId}: ${resErr.message}`);
+        return { success: false, code: 'PAYMENT_NOT_CONFIRMED', message: resErr.message };
+      }
+      if (resErr.code === 'LEGACY_ATTEMPTS_EXHAUSTED') {
+        console.warn(`Job ${shortId}: ${resErr.message}`);
+        return {
+          success: false,
+          code: 'LEGACY_ATTEMPTS_EXHAUSTED',
+          message: resErr.message,
+          attempts: MAX_PRINT_ATTEMPTS,
+          maxAttempts: MAX_PRINT_ATTEMPTS
+        };
+      }
+      if (resErr.code === 'DISPATCH_CLAIM_FAILED') {
+        console.warn(`Job ${shortId}: cannot claim WAITING lock or attempt limit reached, skipping physical print dispatch`);
+        return {
+          success: false,
+          code: 'DISPATCH_CLAIM_FAILED',
+          message: resErr.message
+        };
+      }
+      throw resErr;
     }
-
-    const updatedJob = await prisma.printJob.findUnique({
-      where: { shortId },
-      include: { document: true, printerDevice: true, payment: true }
-    });
 
     if (!updatedJob) {
       console.error(`[POST_CLAIM_ERROR] Job ${shortId}: claimed successfully but record could not be re-fetched from database`);
-      return;
+      return { success: false, code: 'POST_CLAIM_ERROR', message: `Job ${shortId} could not be reloaded after reservation.` };
+    }
+
+    if (globalIo) {
+      try {
+        emitJobStatusChanged(globalIo, updatedJob, {
+          status: 'PRINTING',
+          reservedForRetry: false
+        });
+      } catch (emitError) {
+        console.error(`Failed to emit post-commit PRINTING job_status_changed for job ${shortId}:`, emitError.message);
+      }
+    }
+
+    // Record persistent attempt audit trail in ActivityLog
+    if (prisma.activityLog && typeof prisma.activityLog.create === 'function') {
+      await Promise.resolve(prisma.activityLog.create({
+        data: {
+          action: 'PRINT_ATTEMPT_DISPATCHED',
+          details: JSON.stringify({
+            jobId: updatedJob.id,
+            shortId: updatedJob.shortId,
+            attempt: updatedJob.printAttempts,
+            maxAttempts: MAX_PRINT_ATTEMPTS,
+            machineId: updatedJob.machineId,
+            printerDeviceId: updatedJob.printerDeviceId || null,
+            timestamp: new Date().toISOString()
+          }),
+          machineId: updatedJob.machineId || null
+        }
+      })).catch((logErr) => console.error('Failed to log attempt in ActivityLog:', logErr.message));
     }
 
     // QG-01: Check document presence and filename
@@ -322,7 +582,13 @@ const processJob = async (shortId) => {
         where: { shortId },
         data: { status: 'FAILED' }
       });
-      return;
+      return {
+        success: false,
+        code: 'MISSING_DOCUMENT',
+        message: 'The print job has no document filename and cannot be dispatched.',
+        attempts: updatedJob.printAttempts || 0,
+        maxAttempts: MAX_PRINT_ATTEMPTS
+      };
     }
 
     // QG-02: Check machine assignment
@@ -332,7 +598,13 @@ const processJob = async (shortId) => {
         where: { shortId },
         data: { status: 'FAILED' }
       });
-      return;
+      return {
+        success: false,
+        code: 'MISSING_MACHINE_ID',
+        message: 'The print job has no assigned machine and cannot be dispatched.',
+        attempts: updatedJob.printAttempts || 0,
+        maxAttempts: MAX_PRINT_ATTEMPTS
+      };
     }
 
     // Re-check immediately before sending the Agent event. A concurrent Admin
@@ -359,14 +631,15 @@ const processJob = async (shortId) => {
           'PRINTER_DEVICE_CHANGED_BEFORE_DISPATCH',
           'The selected physical printer changed or became unavailable before Agent dispatch. Please contact shop staff.'
         );
-        return;
+        return {
+          success: false,
+          code: 'PRINTER_DEVICE_CHANGED_BEFORE_DISPATCH',
+          message: 'The selected physical printer changed or became unavailable before Agent dispatch. Please contact shop staff.'
+        };
       }
     }
 
     if (globalIo) {
-        // Emit status change to machine room + admins only
-        // Emit status change is now handled universally by Prisma $extends
-        
         const printData = {
           jobId: updatedJob.shortId,
           fileUrl: (updatedJob.document && updatedJob.document.filename) ? updatedJob.document.filename.replace(/^https:\/\/localhost:5000/, 'http://localhost:5000') : '', 
@@ -400,6 +673,12 @@ const processJob = async (shortId) => {
       console.log(`Job ${shortId} is now PRINTING. Waiting for agent feedback...`);
       // The physical printer agent will now respond with 'print_spooler_success' or 'print_spooler_error'
       // which will be handled in socket.js to mark the job as COMPLETED or FAILED.
+      return {
+        success: true,
+        shortId,
+        attempts: updatedJob.printAttempts || 1,
+        maxAttempts: MAX_PRINT_ATTEMPTS
+      };
   } catch(e) {
     console.error(`Error processing job ${shortId}:`, e);
     throw e;
@@ -408,6 +687,7 @@ const processJob = async (shortId) => {
 
 const initWorker = async (io) => {
   globalIo = io;
+  ensureMaintenanceTimer();
   if (!useRedis || !printQueue) return null;
   if (printWorker && workerReady) return printWorker;
 
@@ -416,8 +696,8 @@ const initWorker = async (io) => {
     // deterministic. Per-device lanes in the Agent serialize same-printer work
     // while allowing independent printers to download/submit in parallel.
     printWorker = new Worker('printQueue', async (job) => {
-      const { shortId } = job.data;
-      await processJob(shortId);
+      const { shortId, isAuthorizedRetry } = job.data;
+      await processJob(shortId, { isAuthorizedRetry });
     }, { connection, concurrency: 1 });
 
     printWorker.on('failed', (job, err) => {
@@ -429,6 +709,9 @@ const initWorker = async (io) => {
       printWorker.waitUntilReady()
     ]);
     workerReady = true;
+    reconcileStrandedWaitingJobs({ io }).catch(err => {
+      console.error('[STRANDED_JOB_RECONCILER] Initial worker startup sweep failed:', err.message);
+    });
     return printWorker;
   } catch (error) {
     workerReady = false;
@@ -476,20 +759,72 @@ const enqueueTestPrintWithVerification = async (shortId, io) => {
     return { outcome: 'QUEUE_UNAVAILABLE', dispatchState: 'WAITING', retryable: true, queueJobId: deterministicJobId, error: error.message };
   }
 };
-const startPrintingProcess = async (shortId, io) => {
+const startPrintingProcess = async (shortId, io, options = {}) => {
   if (io) globalIo = io;
 
   if (useRedis && printQueue) {
     let timeoutId;
     try {
-      const enqueuePromise = printQueue.add('printJob', { shortId }, {
-        jobId: `print_${shortId}`,
-        attempts: 1, // Preserve the no-automatic-reprint safety policy.
-        removeOnComplete: true,
-        removeOnFail: false
-      });
+      const queueJobId = `print_${shortId}`;
+      const enqueuePromise = (async () => {
+        const readyStates = ['waiting', 'active', 'delayed', 'paused', 'prioritized', 'waiting-children'];
+        const ensureJobQueued = async (job, alreadyExisted) => {
+          if (!job) throw new Error(`BullMQ did not return a job for ${queueJobId}.`);
+          const state = await job.getState();
 
-      await Promise.race([
+          if (state === 'failed') {
+            try {
+              if (typeof job.updateData === 'function') {
+                await job.updateData({
+                  shortId,
+                  isAuthorizedRetry: Boolean(options.isAuthorizedRetry)
+                });
+              }
+              await job.retry('failed', { resetAttemptsMade: true });
+              return { job, requeued: true };
+            } catch (retryError) {
+              const stateAfterRace = await job.getState();
+              if (readyStates.includes(stateAfterRace)) {
+                return { job, alreadyQueued: true };
+              }
+              throw retryError;
+            }
+          }
+
+          if (readyStates.includes(state)) {
+            return { job, alreadyQueued: Boolean(alreadyExisted) };
+          }
+
+          if (state === 'completed') {
+            return {
+              failure: {
+                success: false,
+                code: 'QUEUE_JOB_ALREADY_COMPLETED',
+                message: `Queue job ${queueJobId} is already completed; refusing to enqueue a duplicate physical print.`
+              }
+            };
+          }
+
+          throw new Error(`Queue job ${queueJobId} is in unsupported state "${state}"; refusing duplicate dispatch.`);
+        };
+
+        const existingJob = await printQueue.getJob(queueJobId);
+        if (existingJob) return ensureJobQueued(existingJob, true);
+
+        const addedJob = await printQueue.add('printJob', {
+          shortId,
+          isAuthorizedRetry: Boolean(options.isAuthorizedRetry)
+        }, {
+          jobId: queueJobId,
+          attempts: 1, // Preserve the no-automatic-reprint safety policy.
+          removeOnComplete: true,
+          removeOnFail: false
+        });
+
+        return ensureJobQueued(addedJob, false);
+      })();
+
+      const queueResult = await Promise.race([
         enqueuePromise,
         new Promise((_, reject) => {
           timeoutId = setTimeout(
@@ -498,6 +833,14 @@ const startPrintingProcess = async (shortId, io) => {
           );
         })
       ]);
+      if (queueResult.failure) return queueResult.failure;
+      return {
+        success: true,
+        queued: true,
+        jobId: queueResult.job?.id || queueJobId,
+        requeued: Boolean(queueResult.requeued),
+        alreadyQueued: Boolean(queueResult.alreadyQueued)
+      };
     } catch (error) {
       if (isRedisRequired) {
         // Do not dispatch a physical print outside the durable queue in production.
@@ -505,7 +848,7 @@ const startPrintingProcess = async (shortId, io) => {
       }
       console.warn(`Redis queue unavailable (${error.message}), using the development/test in-memory fallback.`);
       try {
-        await processJob(shortId);
+        return await processJob(shortId, options);
       } catch (processingError) {
         // Preserve the existing non-production fallback contract. BullMQ Worker
         // executions still receive the rethrow from processJob above.
@@ -518,7 +861,7 @@ const startPrintingProcess = async (shortId, io) => {
     throw new Error('Durable print queue is not ready; refusing an in-memory physical print dispatch.');
   } else {
     try {
-      await processJob(shortId);
+      return await processJob(shortId, options);
     } catch (processingError) {
       // Keep development/test callers non-throwing on local direct dispatch.
       // The durable BullMQ Worker path still records thrown processor errors.
@@ -542,7 +885,10 @@ const getQueueHealth = () => {
 };
 
 const closeQueueService = async () => {
-  clearInterval(cleanupTimer);
+  if (cleanupTimer) {
+    clearInterval(cleanupTimer);
+    cleanupTimer = null;
+  }
   workerReady = false;
   const worker = printWorker;
   const queue = printQueue;
@@ -829,30 +1175,86 @@ const flagStuckJobsForOperatorReview = async (options = {}) => {
   return summary;
 };
 
-// Cleanup abandoned jobs and flag stale PRINTING jobs for operator review every 15 minutes
-const cleanupTimer = setInterval(async () => {
+// Periodic maintenance every 15 minutes: cleanup abandoned/expired files, flag stuck PRINTING jobs,
+// and reconcile stranded WAITING jobs with non-overlapping execution.
+const runMaintenanceSweep = async (options = {}) => {
+  if (maintenanceSweepInFlight) {
+    console.warn('[MAINTENANCE_SWEEP] Skipping overlapping periodic maintenance sweep.');
+    return { skipped: true, reason: 'MAINTENANCE_SWEEP_IN_PROGRESS' };
+  }
+
+  maintenanceSweepInFlight = true;
+  const results = {
+    skipped: false,
+    abandoned: null,
+    stuckReview: null,
+    expiredFiles: null,
+    reconciledWaiting: null,
+    errors: []
+  };
+
   try {
-    const oneHourAgo = new Date(Date.now() - ABANDONED_JOB_TTL_MS);
-    const { deleteFile } = require('../utils/storage');
+    const deleteFileFn = options.deleteFileFn || require('../utils/storage').deleteFile;
 
     // 1. Delete genuinely abandoned unlinked PENDING_PAYMENT jobs safely
-    await cleanupAbandonedJobs({ deleteFileFn: deleteFile });
-
-    // Keep stale PRINTING jobs locked and send them for physical/operator review.
-    const stuckReview = await flagStuckJobsForOperatorReview({ now: new Date(), staleMs: 15 * 60 * 1000 });
-    if (stuckReview.createdCount > 0 || stuckReview.failedCount > 0) {
-      console.warn('[PRINT_RECOVERY] Stale jobs require physical/operator review:', stuckReview);
+    try {
+      results.abandoned = await cleanupAbandonedJobs({ deleteFileFn });
+    } catch (error) {
+      results.errors.push({ step: 'cleanupAbandonedJobs', error: error.message });
+      console.error('[MAINTENANCE_SWEEP] cleanupAbandonedJobs failed:', error.message);
     }
-    // 3. Delete files for COMPLETED, FAILED, and REFUNDED jobs older than 1 hour
-    await cleanupExpiredJobFiles({ deleteFileFn: deleteFile });
-  } catch (error) {
-    console.error('Error during cleanup:', error);
-  }
-}, 15 * 60 * 1000);
 
-if (typeof cleanupTimer.unref === 'function') {
-  cleanupTimer.unref();
-}
+    // 2. Keep stale PRINTING jobs locked and send them for physical/operator review.
+    try {
+      results.stuckReview = await flagStuckJobsForOperatorReview({ now: new Date(), staleMs: 15 * 60 * 1000 });
+      if (results.stuckReview.createdCount > 0 || results.stuckReview.failedCount > 0) {
+        console.warn('[PRINT_RECOVERY] Stale jobs require physical/operator review:', results.stuckReview);
+      }
+    } catch (error) {
+      results.errors.push({ step: 'flagStuckJobsForOperatorReview', error: error.message });
+      console.error('[MAINTENANCE_SWEEP] flagStuckJobsForOperatorReview failed:', error.message);
+    }
+
+    // 3. Delete files for COMPLETED, FAILED, and REFUNDED jobs older than 1 hour
+    try {
+      results.expiredFiles = await cleanupExpiredJobFiles({ deleteFileFn });
+    } catch (error) {
+      results.errors.push({ step: 'cleanupExpiredJobFiles', error: error.message });
+      console.error('[MAINTENANCE_SWEEP] cleanupExpiredJobFiles failed:', error.message);
+    }
+
+    // 4. Reconcile any stranded WAITING jobs safely regardless of Redis worker startup timing.
+    try {
+      const sweepIo = options.io !== undefined ? options.io : globalIo;
+      results.reconciledWaiting = await reconcileStrandedWaitingJobs({ io: sweepIo });
+    } catch (error) {
+      results.errors.push({ step: 'reconcileStrandedWaitingJobs', error: error.message });
+      console.error('[STRANDED_JOB_RECONCILER] Periodic stranded WAITING sweep failed:', error.message);
+    }
+
+    return results;
+  } finally {
+    maintenanceSweepInFlight = false;
+  }
+};
+
+const ensureMaintenanceTimer = () => {
+  if (cleanupTimer) return cleanupTimer;
+  cleanupTimer = setInterval(() => {
+    runMaintenanceSweep().catch((error) => {
+      console.error('Error during periodic maintenance sweep:', error);
+    });
+  }, MAINTENANCE_SWEEP_INTERVAL_MS);
+
+  if (typeof cleanupTimer.unref === 'function') {
+    cleanupTimer.unref();
+  }
+  return cleanupTimer;
+};
+
+ensureMaintenanceTimer();
+
+const PROTECTED_SIBLING_JOB_STATUSES = ['PENDING_PAYMENT', 'WAITING', 'PRINTING'];
 
 /**
  * Safely deletes files for COMPLETED, FAILED, and REFUNDED jobs older than the retention period.
@@ -883,28 +1285,54 @@ const cleanupExpiredJobFiles = async (options = {}) => {
     failedCount: 0,
     errors: []
   };
+  const cleanedDocumentIds = new Set();
 
   for (const job of oldFinishedJobs) {
     try {
-      if (!job.document || !job.document.filename) {
+      if (!job || !job.document || !job.document.filename) {
         summary.skippedCount++;
         continue;
       }
 
-      // Check if another active job is still referencing this document
-      if (job.document.id) {
-        const activeSiblingCount = await db.printJob.count({
-          where: {
-            documentId: job.document.id,
-            id: { not: job.id },
-            status: { in: ['PENDING_PAYMENT', 'PAID', 'PRINTING'] }
-          }
+      if (!job.id || !job.document.id) {
+        summary.failedCount++;
+        summary.errors.push({
+          jobId: job.id || null,
+          shortId: job.shortId || null,
+          error: 'Missing job or document identifier for sibling reference check'
         });
+        console.error(`Skipping file deletion for job ${job.shortId || 'unknown'}: missing job or document ID.`);
+        continue;
+      }
 
-        if (activeSiblingCount > 0) {
-          summary.skippedCount++;
-          continue;
+      if (cleanedDocumentIds.has(job.document.id)) {
+        summary.skippedCount++;
+        continue;
+      }
+
+      // Check if another active or pending sibling job still references this document
+      const activeSiblingCount = await db.printJob.count({
+        where: {
+          documentId: job.document.id,
+          id: { not: job.id },
+          status: { in: PROTECTED_SIBLING_JOB_STATUSES }
         }
+      });
+
+      if (!Number.isInteger(activeSiblingCount) || activeSiblingCount < 0) {
+        summary.failedCount++;
+        summary.errors.push({
+          jobId: job.id,
+          shortId: job.shortId,
+          error: 'Uncertain active sibling job reference count; skipping deletion'
+        });
+        console.error(`Uncertain active sibling reference count for job ${job.shortId}. Skipping file deletion.`);
+        continue;
+      }
+
+      if (activeSiblingCount > 0) {
+        summary.skippedCount++;
+        continue;
       }
 
       const fileDeleted = await deleteFileFn(job.document.filename);
@@ -928,6 +1356,7 @@ const cleanupExpiredJobFiles = async (options = {}) => {
         }
       });
 
+      cleanedDocumentIds.add(job.document.id);
       summary.cleanedCount++;
       console.log(`🧹 Deleted stale file for job ${job.shortId}.`);
     } catch (jobErr) {
@@ -944,6 +1373,147 @@ const cleanupExpiredJobFiles = async (options = {}) => {
   return summary;
 };
 
+const reconcileStrandedWaitingJobs = async (options = {}) => {
+  if (strandedReconcileInFlight) {
+    return {
+      scannedCount: 0,
+      dispatchedCount: 0,
+      queuedCount: 0,
+      skippedCount: 0,
+      deferredDispatchCount: 0,
+      failedCount: 0,
+      skippedConcurrentRun: true,
+      errors: []
+    };
+  }
+
+  strandedReconcileInFlight = true;
+  try {
+    const db = options.prismaClient || prisma;
+    const io = options.io !== undefined ? options.io : globalIo;
+    const nowMs = options.now instanceof Date ? options.now.getTime() : Date.now();
+    const thresholdMs = typeof options.thresholdMs === 'number' ? options.thresholdMs : 30000;
+    const cutoffDate = new Date(nowMs - thresholdMs);
+
+    const strandedJobs = (await db.printJob.findMany({
+      where: {
+        status: 'WAITING',
+        updatedAt: { lt: cutoffDate },
+        legacyAttemptsUnknown: false,
+        printAttempts: { lt: MAX_PRINT_ATTEMPTS }
+      },
+      include: {
+        payment: true,
+        printerDevice: true,
+        machine: true
+      }
+    })) || [];
+
+    const summary = {
+      scannedCount: strandedJobs.length,
+      dispatchedCount: 0,
+      queuedCount: 0,
+      skippedCount: 0,
+      deferredDispatchCount: 0,
+      failedCount: 0,
+      errors: []
+    };
+
+    for (const job of strandedJobs) {
+      if (!job || job.status !== 'WAITING' || job.legacyAttemptsUnknown === true || (job.printAttempts || 0) >= MAX_PRINT_ATTEMPTS) {
+        summary.skippedCount++;
+        continue;
+      }
+
+      const paymentRequired = (!Number.isFinite(Number(job.cost)) || Number(job.cost) > 0) && job.isTest !== true;
+      if ((paymentRequired && (!job.paymentId || !job.payment || job.payment.status !== 'SUCCESS')) ||
+          (job.paymentId && (!job.payment || job.payment.status !== 'SUCCESS'))) {
+        summary.skippedCount++;
+        continue;
+      }
+
+      if (job.paymentId && db.refund && typeof db.refund.findFirst === 'function') {
+        try {
+          const activeRefund = await db.refund.findFirst({
+            where: {
+              paymentId: job.paymentId,
+              status: { in: ['SUCCESS', 'PROCESSING', 'PENDING'] }
+            }
+          });
+          if (activeRefund) {
+            summary.skippedCount++;
+            continue;
+          }
+        } catch (refErr) {
+          summary.failedCount++;
+          summary.errors.push({ shortId: job.shortId, error: refErr.message });
+          continue;
+        }
+      }
+
+      if (db.reconciliationRecord && typeof db.reconciliationRecord.findFirst === 'function') {
+        try {
+          const openReview = await db.reconciliationRecord.findFirst({
+            where: {
+              printJobId: job.id,
+              resolved: false
+            }
+          });
+          if (openReview) {
+            summary.skippedCount++;
+            continue;
+          }
+        } catch (reviewErr) {
+          summary.failedCount++;
+          summary.errors.push({ shortId: job.shortId, error: reviewErr.message });
+          continue;
+        }
+      }
+
+      const alreadyReserved = Boolean(job.reservedForRetry);
+      const payAttempts = job.payment?.authorizedPrintAttempts || 0;
+      const isPaymentExhausted = alreadyReserved
+        ? payAttempts > MAX_PRINT_ATTEMPTS
+        : payAttempts >= MAX_PRINT_ATTEMPTS;
+
+      if (job.payment && (isPaymentExhausted || job.payment.legacyAttemptsUnknown)) {
+        summary.skippedCount++;
+        continue;
+      }
+
+      if (isRedisRequired && (!useRedis || !printQueue)) {
+        summary.deferredDispatchCount++;
+        console.warn(`[STRANDED_JOB_RECONCILER] Stranded WAITING job ${job.shortId} is eligible, deferring dispatch until durable Redis queue is ready.`);
+        continue;
+      }
+
+      try {
+        console.log(`[STRANDED_JOB_RECONCILER] Resuming stranded WAITING job ${job.shortId}...`);
+        const dispatchResult = await startPrintingProcess(job.shortId, io, { isAuthorizedRetry: alreadyReserved });
+        if (dispatchResult?.success === true && dispatchResult?.queued === true) {
+          summary.queuedCount++;
+        } else if (dispatchResult?.success === true) {
+          summary.dispatchedCount++;
+        } else {
+          const dispatchCode = dispatchResult?.code || 'DISPATCH_NOT_CONFIRMED';
+          const dispatchMessage = dispatchResult?.message || 'Dispatch did not return a confirmed success result.';
+          summary.failedCount++;
+          summary.errors.push({ shortId: job.shortId, code: dispatchCode, error: dispatchMessage });
+          console.warn(`[STRANDED_JOB_RECONCILER] Dispatch was not confirmed for ${job.shortId} [${dispatchCode}]: ${dispatchMessage}`);
+        }
+      } catch (dispatchErr) {
+        summary.failedCount++;
+        summary.errors.push({ shortId: job.shortId, error: dispatchErr.message });
+        console.error(`[STRANDED_JOB_RECONCILER] Error dispatching stranded job ${job.shortId}:`, dispatchErr.message);
+      }
+    }
+
+    return summary;
+  } finally {
+    strandedReconcileInFlight = false;
+  }
+};
+
 const _setQueueForTesting = (mockQueue, isRedis, io) => {
   printQueue = mockQueue;
   if (typeof isRedis === 'boolean') {
@@ -954,7 +1524,15 @@ const _setQueueForTesting = (mockQueue, isRedis, io) => {
   }
 };
 
+const _getMaintenanceTimerStateForTesting = () => ({
+  timerActive: Boolean(cleanupTimer),
+  maintenanceSweepInFlight,
+  strandedReconcileInFlight,
+  intervalMs: MAINTENANCE_SWEEP_INTERVAL_MS
+});
+
 module.exports = {
+  MAX_PRINT_ATTEMPTS,
   processJob,
   isAuthorizedAdminDiagnosticTestJob,
   startPrintingProcess,
@@ -964,9 +1542,12 @@ module.exports = {
   cleanupAbandonedJobs,
   cleanupExpiredJobFiles,
   flagStuckJobsForOperatorReview,
+  reconcileStrandedWaitingJobs,
+  runMaintenanceSweep,
   buildAbandonedJobWhere,
   hasProtectedJobReferences,
   _setQueueForTesting,
+  _getMaintenanceTimerStateForTesting,
   getQueueHealth,
   closeQueueService
 };

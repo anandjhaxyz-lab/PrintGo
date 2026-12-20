@@ -7,6 +7,39 @@
 
 const logger = require('./logger');
 
+const MIN_OPERATOR_REASON_LENGTH = 10;
+const MAX_OPERATOR_REASON_LENGTH = 500;
+
+/**
+ * Validates that an operator reason meets UP-04 requirements:
+ * String with at least 10 non-whitespace characters and at most 500 characters.
+ * @param {string} reason
+ * @returns {{ valid: boolean, sanitized?: string, error?: string }}
+ */
+const validateOperatorReason = (reason) => {
+  if (!reason || typeof reason !== 'string') {
+    return {
+      valid: false,
+      error: `An operator reason containing at least ${MIN_OPERATOR_REASON_LENGTH} non-whitespace characters is required.`
+    };
+  }
+  const sanitized = reason.trim();
+  const nonWhitespaceLength = sanitized.replace(/\s/g, '').length;
+  if (nonWhitespaceLength < MIN_OPERATOR_REASON_LENGTH) {
+    return {
+      valid: false,
+      error: `An operator reason containing at least ${MIN_OPERATOR_REASON_LENGTH} non-whitespace characters is required (received ${nonWhitespaceLength}).`
+    };
+  }
+  if (sanitized.length > MAX_OPERATOR_REASON_LENGTH) {
+    return {
+      valid: false,
+      error: `Operator reason cannot exceed ${MAX_OPERATOR_REASON_LENGTH} characters.`
+    };
+  }
+  return { valid: true, sanitized };
+};
+
 // ============================================================
 // Print Job State Machine
 // ============================================================
@@ -22,10 +55,11 @@ const logger = require('./logger');
 const PRINT_JOB_TRANSITIONS = {
   'PENDING_PAYMENT': ['WAITING', 'CANCELLED'],
   'WAITING':         ['PRINTING', 'CANCELLED'],
-  'PRINTING':        ['COMPLETED', 'FAILED'],
+  'PRINTING':        ['COMPLETED', 'FAILED', 'CANCELLED_AFTER_PARTIAL_PRINT'],
   'COMPLETED':       [],  // Terminal state
   'FAILED':          ['CANCELLED'],  // Can be cancelled for refund processing
   'CANCELLED':       [],  // Terminal state
+  'CANCELLED_AFTER_PARTIAL_PRINT': [],  // Terminal state after partial physical output
 };
 
 // ============================================================
@@ -98,6 +132,9 @@ const PAYMENT_STATUSES = Object.keys(PAYMENT_TRANSITIONS);
 
 module.exports = {
   PRINT_JOB_TRANSITIONS,
+  MIN_OPERATOR_REASON_LENGTH,
+  MAX_OPERATOR_REASON_LENGTH,
+  validateOperatorReason,
   PAYMENT_TRANSITIONS,
   isValidJobTransition,
   isValidPaymentTransition,

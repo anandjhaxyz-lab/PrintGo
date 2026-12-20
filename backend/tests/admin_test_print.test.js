@@ -184,6 +184,7 @@ describe('Admin Auditable Test-Print Workflow (Option B)', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    mockPrisma.$transaction.mockImplementation(async (callback) => callback(mockPrisma));
     process.env.ADMIN_READ_ONLY = 'false';
     process.env.ENABLE_MULTI_PRINTER_DISPATCH = 'true';
   });
@@ -805,13 +806,19 @@ describe('Admin Auditable Test-Print Workflow (Option B)', () => {
     await queueService.startPrintingProcess('realq001', mockIo);
 
     expect(mockIo.to).toHaveBeenCalledWith(`machine_${MACHINE_ID}`);
-    expect(roomEmit).toHaveBeenCalledTimes(1);
+    const physicalCalls = roomEmit.mock.calls.filter(([eventName]) => eventName === 'physical_print_job');
+    expect(physicalCalls).toHaveLength(1);
     expect(roomEmit).toHaveBeenCalledWith('physical_print_job', expect.objectContaining({
       jobId: 'realq001',
       printerDeviceId: DEVICE_ID,
       windowsPrinterName: QUEUE_NAME,
       price: 0
     }));
+    const statusCalls = roomEmit.mock.calls.filter(([eventName]) => eventName === 'job_status_changed');
+    expect(statusCalls).toHaveLength(3);
+    for (const [, payload] of statusCalls) {
+      expect(payload).toMatchObject({ shortId: 'realq001', status: 'PRINTING' });
+    }
   });
 
   describe('BullMQ Failed-Job Recovery Hardening (queueService.enqueueTestPrintWithVerification)', () => {
@@ -1317,6 +1324,8 @@ describe('Admin Auditable Test-Print Workflow (Option B)', () => {
       mockPrisma.printJob.findUnique.mockResolvedValueOnce({
         shortId: 'noio0001',
         status: 'WAITING',
+        cost: 0,
+        isTest: false,
         machineId: MACHINE_ID,
         printerDeviceId: DEVICE_ID,
         printerWindowsQueueName: QUEUE_NAME,
@@ -1330,6 +1339,8 @@ describe('Admin Auditable Test-Print Workflow (Option B)', () => {
       mockPrisma.printJob.findUnique.mockResolvedValueOnce({
         shortId: 'noio0001',
         status: 'WAITING',
+        cost: 0,
+        isTest: false,
         machineId: MACHINE_ID,
         printerDeviceId: DEVICE_ID,
         printerWindowsQueueName: QUEUE_NAME,
@@ -1348,7 +1359,7 @@ describe('Admin Auditable Test-Print Workflow (Option B)', () => {
       const throwingIo = { to: jest.fn(() => ({ emit: jest.fn(() => { throw new Error('Socket emit failed mid-handoff'); }) })) };
       let dbStatus = 'WAITING';
       const jobRow = {
-        shortId: 'emiterr1', status: 'WAITING', machineId: MACHINE_ID, printerDeviceId: DEVICE_ID, printerWindowsQueueName: QUEUE_NAME,
+        shortId: 'emiterr1', status: 'WAITING', cost: 0, isTest: false, machineId: MACHINE_ID, printerDeviceId: DEVICE_ID, printerWindowsQueueName: QUEUE_NAME,
         document: { originalName: 's3k.pdf', filename: '/uploads/emiterr1.pdf' },
         printerDevice: { id: DEVICE_ID, machineId: MACHINE_ID, status: 'ACTIVE', approvedAt: new Date(), windowsPrinterName: QUEUE_NAME }
       };

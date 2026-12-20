@@ -335,9 +335,14 @@ describe('Socket.IO Tenant Isolation & Global Admin Room Boundary', () => {
     const spies = [];
     const paymentsService = require('../src/modules/payments/payments.service');
     try {
+      spies.push(jest.spyOn(prisma, '$transaction').mockImplementation(async (cb) => cb(prisma)));
+      spies.push(jest.spyOn(prisma, '$queryRaw').mockResolvedValue([{ id: currentJob.id }]));
       spies.push(jest.spyOn(prisma.printJob, 'findMany').mockResolvedValue([]));
-      spies.push(jest.spyOn(prisma.printJob, 'findUnique').mockResolvedValue(currentJob));
-      spies.push(jest.spyOn(prisma.printJob, 'update').mockResolvedValue(failedJob));
+      spies.push(jest.spyOn(prisma.printJob, 'findUnique').mockResolvedValue({ ...currentJob, payment: failedJob.payment }));
+      spies.push(jest.spyOn(prisma.printJob, 'updateMany').mockResolvedValue({ count: 1 }));
+      spies.push(jest.spyOn(prisma.printerDeviceDispatchLease, 'updateMany').mockResolvedValue({ count: 1 }));
+      spies.push(jest.spyOn(prisma.printHistory, 'findFirst').mockResolvedValue(null));
+      spies.push(jest.spyOn(prisma.printHistory, 'create').mockResolvedValue({ id: 'hist-cash-1' }));
       spies.push(jest.spyOn(prisma.reconciliationRecord, 'findFirst').mockResolvedValue(null));
       spies.push(jest.spyOn(prisma.reconciliationRecord, 'create').mockImplementation(async ({ data }) => ({
         id: 'cash-review-record-id',

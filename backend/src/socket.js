@@ -1,6 +1,8 @@
 const prisma = require('./utils/prisma');
 const logger = require('./utils/logger');
 const { isValidJobTransition } = require('./utils/stateMachine');
+const { isDemoPaymentPermitted } = require('./utils/demoPaymentGuard');
+const { emitJobStatusChanged } = require('./utils/jobSocketEvents');
 const { computeIsOnline } = require('./modules/machines/machines.service');
 const { getMachineAvailability, computePrinterAvailability } = require('./services/printerAvailability.service');
 
@@ -429,6 +431,25 @@ const setupSockets = (io) => {
       }
     });
 
+    const releaseJobDispatchLeaseInTx = async (tx, job, releasedAt = new Date()) => {
+      if (
+        !job?.printerDeviceId ||
+        !job?.shortId ||
+        !tx.printerDeviceDispatchLease ||
+        typeof tx.printerDeviceDispatchLease.updateMany !== 'function'
+      ) {
+        return;
+      }
+      await tx.printerDeviceDispatchLease.updateMany({
+        where: {
+          printerDeviceId: job.printerDeviceId,
+          jobShortId: job.shortId,
+          releasedAt: null
+        },
+        data: { releasedAt }
+      });
+    };
+
     socket.on('job_reconciliation_report', async (report) => {
       const { requestId, jobId, status } = report || {};
       // 1. Verify authenticated Agent identity and printer type
@@ -460,11 +481,19 @@ const setupSockets = (io) => {
       // Agent has proven the exact DB job/device binding and Machine ownership.
       let reportIdentityValidated = false;
       let transitionSuccess = false;
+      let recoveredJob = null;
       try {
         await prisma.$transaction(async (tx) => {
+          if (typeof tx.$queryRaw === 'function') {
+            await tx.$queryRaw`SELECT "id" FROM "PrintJob" WHERE "shortId" = ${jobId} FOR UPDATE`;
+          }
           const job = await tx.printJob.findUnique({
             where: { shortId: jobId },
-            include: { payment: true, printerDevice: true }
+            include: {
+              payment: true,
+              printerDevice: true,
+              machine: { select: { id: true, name: true, companyId: true } }
+            }
           });
 
           if (!job) {
@@ -494,24 +523,88 @@ const setupSockets = (io) => {
             return;
           }
 
-          // 4. Verify payment was successfully confirmed
-          if (!job.payment || job.payment.status !== 'SUCCESS') {
+          // 4. Verify payment was successfully confirmed (when linked or commercial)
+          const isPaymentRequired = (!Number.isFinite(Number(job.cost)) || Number(job.cost) > 0) && job.isTest !== true;
+          if ((isPaymentRequired && (!job.payment || job.payment.status !== 'SUCCESS')) ||
+              (job.paymentId && (!job.payment || job.payment.status !== 'SUCCESS'))) {
             logger.warn(`Reconciliation rejected: Job ${jobId} payment is not SUCCESS (payment status: ${job.payment?.status})`);
             return;
           }
 
-          // 5. Atomic conditional update: PRINTING -> WAITING
+          // UP-02: Enforce legacy and attempt ceiling guards before resetting PRINTING -> WAITING
+          const queueService = require('./services/queueService');
+          const maxAttempts = queueService?.MAX_PRINT_ATTEMPTS || 3;
+          if (
+            job.legacyAttemptsUnknown ||
+            (job.printAttempts || 0) >= maxAttempts ||
+            job.payment?.legacyAttemptsUnknown ||
+            (job.payment && (job.payment.authorizedPrintAttempts || 0) >= maxAttempts)
+          ) {
+            logger.warn(`Reconciliation rejected for job ${jobId}: UP-02 attempt ceiling reached or legacy history unknown.`);
+            return;
+          }
+
+          // Never auto-reset ambiguous, partially-printed, or already-printed jobs back to WAITING.
+          if (tx.printHistory && typeof tx.printHistory.findFirst === 'function') {
+            const conflictingHistory = await tx.printHistory.findFirst({
+              where: {
+                printJobId: job.id,
+                OR: [
+                  { errorDetails: { startsWith: 'Ambiguous outcome:' } },
+                  { success: true },
+                  { pagesPrintedUnknown: true }
+                ]
+              }
+            });
+            if (conflictingHistory) {
+              logger.warn(`Reconciliation rejected for job ${jobId}: Physical dispatch or ambiguous outcome already recorded in PrintHistory.`);
+              return;
+            }
+          }
+
+          if (tx.reconciliationRecord && typeof tx.reconciliationRecord.findFirst === 'function') {
+            const openOperatorReview = await tx.reconciliationRecord.findFirst({
+              where: {
+                printJobId: job.id,
+                discrepancyType: 'STUCK_PRINT_JOB_REQUIRES_OPERATOR_REVIEW',
+                resolved: false
+              }
+            });
+            if (openOperatorReview) {
+              logger.warn(`Reconciliation rejected for job ${jobId}: Job is locked by open operator review record.`);
+              return;
+            }
+          }
+
+          if (job.paymentId && tx.refund && typeof tx.refund.findFirst === 'function') {
+            const activeRefund = await tx.refund.findFirst({
+              where: {
+                paymentId: job.paymentId,
+                status: { in: ['SUCCESS', 'PROCESSING', 'PENDING'] }
+              }
+            });
+            if (activeRefund) {
+              logger.warn(`Reconciliation rejected for job ${jobId}: Payment ${job.paymentId} has an active or completed refund.`);
+              return;
+            }
+          }
+
+          // 5. Atomic conditional update: PRINTING -> WAITING (only within attempt limit and non-legacy)
           const resetCount = await tx.printJob.updateMany({
             where: {
               id: job.id,
               shortId: jobId,
               machineId: socket.machineId,
-              status: 'PRINTING'
+              status: 'PRINTING',
+              legacyAttemptsUnknown: false,
+              printAttempts: { lt: maxAttempts }
             },
-            data: { status: 'WAITING' }
+            data: { status: 'WAITING', reservedForRetry: false }
           });
 
           if (resetCount.count === 1) {
+            await releaseJobDispatchLeaseInTx(tx, job);
+            recoveredJob = { ...job, status: 'WAITING', reservedForRetry: false };
             transitionSuccess = true;
             logger.info(`Job ${jobId} safely restored from PRINTING to WAITING for re-dispatch after verified NOT_DISPATCHED report`);
           }
@@ -535,6 +628,13 @@ const setupSockets = (io) => {
 
       // 6 & 7. Invoke queueService.startPrintingProcess() reusing the WAITING -> PRINTING atomic claim
       if (transitionSuccess) {
+        if (recoveredJob) {
+          try {
+            emitJobStatusChanged(io, recoveredJob);
+          } catch (emitError) {
+            logger.error(`Failed to emit post-commit WAITING recovery event for job ${jobId}:`, emitError);
+          }
+        }
         const queueService = require('./services/queueService');
         if (queueService && typeof queueService.startPrintingProcess === 'function') {
           logger.info(`Re-dispatching recovered job ${jobId} to printer agent`);
@@ -559,58 +659,377 @@ const setupSockets = (io) => {
       }
     });
 
+    const closeOpenStuckOperatorReview = async (tx, jobId, resolutionNotes) => {
+      if (!tx.reconciliationRecord || typeof tx.reconciliationRecord.updateMany !== 'function') return;
+      await tx.reconciliationRecord.updateMany({
+        where: {
+          printJobId: jobId,
+          discrepancyType: 'STUCK_PRINT_JOB_REQUIRES_OPERATOR_REVIEW',
+          resolved: false
+        },
+        data: {
+          resolved: true,
+          status: 'RESOLVED',
+          resolutionNotes,
+          resolvedAt: new Date()
+        }
+      });
+    };
+
+    const hasAmbiguityOrReviewLock = async (tx, jobId) => {
+      if (tx.printHistory && typeof tx.printHistory.findFirst === 'function') {
+        const ambiguousHistory = await tx.printHistory.findFirst({
+          where: {
+            printJobId: jobId,
+            errorDetails: { startsWith: 'Ambiguous outcome:' }
+          }
+        });
+        if (ambiguousHistory) return 'Ambiguous physical outcome recorded in PrintHistory';
+      }
+      if (tx.reconciliationRecord && typeof tx.reconciliationRecord.findFirst === 'function') {
+        const openReview = await tx.reconciliationRecord.findFirst({
+          where: {
+            printJobId: jobId,
+            discrepancyType: 'STUCK_PRINT_JOB_REQUIRES_OPERATOR_REVIEW',
+            resolved: false
+          }
+        });
+        if (openReview) return 'Open operator review record (STUCK_PRINT_JOB_REQUIRES_OPERATOR_REVIEW)';
+      }
+      return null;
+    };
+
+    const handleAgentPrintFailure = async ({ report, failureType }) => {
+      if (socket.userType !== 'printer' || !socket.machineId) {
+        if (failureType === 'SPOOLER') {
+          logger.warn(`Non-printer socket ${socket.id} tried to report spooler error`);
+        }
+        return;
+      }
+      const { jobId, error } = report || {};
+      if (!jobId || typeof jobId !== 'string') return;
+      if (failureType === 'PHYSICAL') {
+        logger.error(`Physical print error for job ${jobId}: ${error}`);
+      } else {
+        logger.error(`Print spooler failed for job ${jobId}: ${error}`);
+      }
+
+      try {
+        const txResult = await prisma.$transaction(async (tx) => {
+          if (typeof tx.$queryRaw === 'function') {
+            await tx.$queryRaw`SELECT "id" FROM "PrintJob" WHERE "shortId" = ${jobId} FOR UPDATE`;
+          }
+          const currentJob = await tx.printJob.findUnique({
+            where: { shortId: jobId },
+            include: {
+              document: true,
+              payment: true,
+              printerDevice: true,
+              machine: { select: { id: true, name: true, companyId: true } }
+            }
+          });
+          if (!currentJob) return { claimed: false, reason: 'NOT_FOUND' };
+          if (!verifyPrinterDeviceReport(currentJob, report)) return { claimed: false, reason: 'DEVICE_MISMATCH' };
+          if (currentJob.machineId !== socket.machineId) {
+            logger.warn(`Machine ${socket.machineId} attempted to mark job ${jobId} as FAILED, but job belongs to ${currentJob.machineId}`);
+            return { claimed: false, reason: 'MACHINE_MISMATCH' };
+          }
+          if (currentJob.status !== 'PRINTING' || !isValidJobTransition(currentJob.status, 'FAILED')) {
+            logger.warn(`Ignoring ${failureType.toLowerCase()} error for job ${jobId}: current status is ${currentJob.status}`);
+            return { claimed: false, reason: 'INVALID_STATUS' };
+          }
+
+          // Do not assume PaperJam/PaperOut/in-queue physical error means zero pages printed.
+          // Keep status locked in PRINTING and record ambiguous outcome for operator verification.
+          const indicatesPartialOrJam = Boolean(
+            report?.wasSeenInQueue === true ||
+            /paper\s*jam|paper\s*out|\bjam\b|partial/i.test(String(error || ''))
+          );
+          if (failureType === 'PHYSICAL' && indicatesPartialOrJam) {
+            if (tx.printHistory && typeof tx.printHistory.create === 'function') {
+              await tx.printHistory.create({
+                data: {
+                  printJobId: currentJob.id,
+                  success: false,
+                  errorDetails: `Ambiguous outcome: Physical error "${error || 'unknown'}" after queue handoff (possible partial print)`,
+                  completedAt: new Date()
+                }
+              });
+            }
+            if (
+              tx.reconciliationRecord &&
+              typeof tx.reconciliationRecord.findFirst === 'function' &&
+              typeof tx.reconciliationRecord.create === 'function'
+            ) {
+              const existingReview = await tx.reconciliationRecord.findFirst({
+                where: {
+                  printJobId: currentJob.id,
+                  discrepancyType: 'STUCK_PRINT_JOB_REQUIRES_OPERATOR_REVIEW',
+                  resolved: false
+                }
+              });
+              if (!existingReview) {
+                await tx.reconciliationRecord.create({
+                  data: {
+                    paymentId: currentJob.paymentId || null,
+                    printJobId: currentJob.id,
+                    status: 'MANUAL_REVIEW_REQUIRED',
+                    discrepancyType: 'STUCK_PRINT_JOB_REQUIRES_OPERATOR_REVIEW',
+                    details: JSON.stringify({
+                      jobShortId: currentJob.shortId,
+                      priorStatus: 'PRINTING',
+                      reason: `Physical error "${error || 'unknown'}" while in queue; partial pages may have printed.`,
+                      wasSeenInQueue: Boolean(report?.wasSeenInQueue)
+                    }),
+                    resolved: false
+                  }
+                });
+              }
+            }
+            return { claimed: false, reason: 'AMBIGUOUS_PARTIAL_ERROR' };
+          }
+
+          const ambiguityLock = await hasAmbiguityOrReviewLock(tx, currentJob.id);
+          if (ambiguityLock) {
+            logger.warn(`Ignoring delayed ${failureType.toLowerCase()} error for job ${jobId}: ${ambiguityLock}. Keeping PRINTING locked for operator review.`);
+            return { claimed: false, reason: 'AMBIGUITY_LOCKED' };
+          }
+
+          const failRes = await tx.printJob.updateMany({
+            where: {
+              id: currentJob.id,
+              shortId: jobId,
+              machineId: socket.machineId,
+              status: 'PRINTING'
+            },
+            data: {
+              status: 'FAILED',
+              reservedForRetry: false
+            }
+          });
+          if (failRes.count !== 1) {
+            return { claimed: false, reason: 'CONCURRENT_UPDATE' };
+          }
+
+          if (tx.printHistory && typeof tx.printHistory.create === 'function') {
+            await tx.printHistory.create({
+              data: {
+                printJobId: currentJob.id,
+                success: false,
+                errorDetails: `${failureType === 'PHYSICAL' ? 'Physical print error' : 'Print spooler failure'}: ${error || 'Unknown error'}`,
+                completedAt: new Date()
+              }
+            });
+          }
+
+          await releaseJobDispatchLeaseInTx(tx, currentJob);
+
+          return {
+            claimed: true,
+            failedJob: { ...currentJob, status: 'FAILED', reservedForRetry: false }
+          };
+        }, { maxWait: 5000, timeout: 10000 });
+
+        if (!txResult?.claimed || !txResult.failedJob) return;
+        const failedJob = txResult.failedJob;
+
+        try {
+          emitJobStatusChanged(io, failedJob, { error });
+        } catch (emitError) {
+          logger.error(`Failed to emit post-commit FAILED job_status_changed for job ${jobId}:`, emitError);
+        }
+
+        if (failedJob.paymentId && failedJob.payment?.status === 'SUCCESS') {
+          const cashSettlementService = require('./services/cashSettlement.service');
+          if (cashSettlementService.isCashAtCounterPayment(failedJob)) {
+            try {
+              const review = await cashSettlementService.recordManualCashSettlementReview({
+                job: failedJob,
+                code: failureType === 'PHYSICAL' ? 'PRINT_PHYSICAL_FAILURE' : 'PRINT_SPOOLER_FAILURE',
+                reason: error || 'Printer Agent reported print failure.'
+              });
+              if (review?.created) {
+                logger.warn(`Manual cash settlement review created for failed job ${jobId}.`);
+              }
+            } catch (reviewError) {
+              logger.error(`Could not record manual cash settlement review for job ${jobId}:`, reviewError);
+            }
+          } else {
+            try {
+              const paymentsService = require('./modules/payments/payments.service');
+              const keyPrefix = failureType === 'PHYSICAL' ? 'agent_physical_error' : 'agent_spooler_failure';
+              const refundReason = failureType === 'PHYSICAL'
+                ? `Automatic refund: Physical print failed. ${error || 'Unknown physical error'}`
+                : `Automatic refund: Printer Agent could not submit the document. ${error || 'Unknown spooler error'}`;
+              await paymentsService.refundPayment(
+                failedJob.shortId,
+                null,
+                refundReason,
+                {
+                  initiatedBy: 'SYSTEM',
+                  preserveJobStatus: true,
+                  idempotencyKey: `${keyPrefix}_${failedJob.id}_${failedJob.paymentId}`
+                }
+              );
+            } catch (refundError) {
+              logger.error(`Automatic refund failed for ${failureType.toLowerCase()} error on job ${jobId}:`, refundError);
+            }
+          }
+        }
+      } catch (err) {
+        logger.error(`Failed to process ${failureType.toLowerCase()} error for job ${jobId}:`, err);
+      }
+    };
+
     socket.on('print_physical_success', async (payload) => {
-      if (socket.userType !== 'printer') return;
-      const jobId = typeof payload === 'object' ? payload.jobId : payload;
+      if (socket.userType !== 'printer' || !socket.machineId) return;
+      const jobId = typeof payload === 'object' ? payload?.jobId : payload;
+      if (!jobId || typeof jobId !== 'string') return;
       logger.info(`Physical print success reported for job ${jobId}`);
       try {
         const normalizedReport = typeof payload === 'object' && payload !== null ? payload : { jobId };
-        const currentJob = await prisma.printJob.findUnique({
-          where: { shortId: jobId },
-          include: { document: true, printerDevice: true }
-        });
-        if (!currentJob) return;
-
-        if (!verifyPrinterDeviceReport(currentJob, normalizedReport)) return;
-
-        // P0: Enforce Machine Ownership
-        if (currentJob.machineId !== socket.machineId) {
-          logger.warn(`Machine ${socket.machineId} attempted to mark job ${jobId} as COMPLETED, but job belongs to ${currentJob.machineId}`);
-          return;
-        }
-
-        // Idempotency: If already COMPLETED, acknowledge to agent and do nothing further
-        if (currentJob.status === 'COMPLETED') {
-          socket.emit('ack_job_completed', { jobId });
-          return;
-        }
-
-        if (!isValidJobTransition(currentJob.status, 'COMPLETED')) {
-          logger.warn(`Ignoring invalid transition from ${currentJob.status} to COMPLETED for job ${jobId}`);
-          return;
-        }
-
-        const completedJob = await prisma.printJob.update({
-          where: { shortId: jobId },
-          data: { status: 'COMPLETED' },
-          include: { document: true }
-        });
-
-        // Record verification in PrintHistory
-        await prisma.printHistory.create({
-          data: {
-            printJobId: currentJob.id,
-            success: true,
-            errorDetails: payload?.reconciled 
-              ? 'Reconciled via agent journal evidence' 
-              : (payload?.wasSeenInQueue ? 'Verified via Windows spooler polling' : 'Verified via driver dispatch confirmation'),
-            completedAt: new Date()
+        const result = await prisma.$transaction(async (tx) => {
+          if (typeof tx.$queryRaw === 'function') {
+            await tx.$queryRaw`SELECT "id" FROM "PrintJob" WHERE "shortId" = ${jobId} FOR UPDATE`;
           }
+          const currentJob = await tx.printJob.findUnique({
+            where: { shortId: jobId },
+            include: {
+              document: true,
+              printerDevice: true,
+              payment: true,
+              machine: { select: { id: true, name: true, companyId: true } }
+            }
+          });
+          if (!currentJob) return { outcome: 'NOT_FOUND' };
+          if (!verifyPrinterDeviceReport(currentJob, normalizedReport)) return { outcome: 'DEVICE_MISMATCH' };
+          if (currentJob.machineId !== socket.machineId) {
+            logger.warn(`Machine ${socket.machineId} attempted to mark job ${jobId} as COMPLETED, but job belongs to ${currentJob.machineId}`);
+            return { outcome: 'MACHINE_MISMATCH' };
+          }
+          if (currentJob.status === 'COMPLETED') {
+            await releaseJobDispatchLeaseInTx(tx, currentJob);
+            return { outcome: 'ALREADY_COMPLETED' };
+          }
+          if (currentJob.status !== 'PRINTING' || !isValidJobTransition(currentJob.status, 'COMPLETED')) {
+            logger.warn(`Ignoring invalid transition from ${currentJob.status} to COMPLETED for job ${jobId}`);
+            return { outcome: 'INVALID_STATUS' };
+          }
+
+          const isSimulationReport = normalizedReport.mode === 'simulation';
+          const isDemoPaymentRecord = Boolean(
+            currentJob.payment &&
+            currentJob.payment.paymentMethod === 'demo' &&
+            currentJob.payment.paymentGroup === 'simulated'
+          );
+          const hasCommercialPayment = Boolean(
+            (currentJob.payment && !isDemoPaymentRecord) ||
+            currentJob.paymentMode === 'CASHFREE_ONLINE' ||
+            currentJob.paymentMode === 'CASH_AT_COUNTER'
+          );
+
+          let isAuthorizedDemoJob = false;
+          if (
+            isSimulationReport &&
+            !hasCommercialPayment &&
+            currentJob.isTest !== true &&
+            currentJob.paymentMode === 'DEMO_SIMULATION' &&
+            (!currentJob.paymentId || isDemoPaymentRecord)
+          ) {
+            isAuthorizedDemoJob = Boolean(isDemoPaymentPermitted());
+          }
+
+          let isAuthorizedDiagnosticTest = false;
+          if (isSimulationReport && currentJob.isTest === true && !hasCommercialPayment && !currentJob.paymentId) {
+            const queueService = require('./services/queueService');
+            if (queueService && typeof queueService.isAuthorizedAdminDiagnosticTestJob === 'function') {
+              isAuthorizedDiagnosticTest = Boolean(
+                await queueService.isAuthorizedAdminDiagnosticTestJob(currentJob, tx)
+              );
+            }
+          }
+
+          const isExplicitTestOrDemoJob = Boolean(isAuthorizedDemoJob || isAuthorizedDiagnosticTest);
+
+          if (isSimulationReport && !isExplicitTestOrDemoJob) {
+            logger.warn(
+              `Refusing simulation print_physical_success for job ${jobId} (isTest=${Boolean(currentJob.isTest)}, paymentMode=${currentJob.paymentMode || 'NONE'}, demoPermitted=${Boolean(isDemoPaymentPermitted())}). Keeping PRINTING locked for physical verification or operator review.`
+            );
+            return { outcome: 'SIMULATION_NOT_ALLOWED' };
+          }
+
+          const hasStrongCompletionEvidence = Boolean(
+            normalizedReport.completionEvidence === 'windows_printservice_event_307' ||
+            normalizedReport.reconciled === true ||
+            (isSimulationReport && isExplicitTestOrDemoJob)
+          );
+          const ambiguityLock = await hasAmbiguityOrReviewLock(tx, currentJob.id);
+          if (ambiguityLock && !hasStrongCompletionEvidence) {
+            logger.warn(`Refusing print_physical_success for ambiguous job ${jobId}: ${ambiguityLock} without verified Event 307 or journal completion evidence.`);
+            return { outcome: 'AMBIGUITY_LOCKED' };
+          }
+
+          const updated = await tx.printJob.updateMany({
+            where: {
+              id: currentJob.id,
+              shortId: jobId,
+              machineId: socket.machineId,
+              status: 'PRINTING'
+            },
+            data: {
+              status: 'COMPLETED',
+              reservedForRetry: false
+            }
+          });
+          if (updated.count !== 1) {
+            return { outcome: 'CONCURRENT_CONFLICT' };
+          }
+
+          if (tx.printHistory && typeof tx.printHistory.create === 'function') {
+            await tx.printHistory.create({
+              data: {
+                printJobId: currentJob.id,
+                success: true,
+                errorDetails: normalizedReport.reconciled
+                  ? 'Reconciled via agent journal evidence'
+                  : (isSimulationReport
+                    ? 'Completed in simulation mode (verified test/demo job)'
+                    : (normalizedReport.completionEvidence === 'windows_printservice_event_307'
+                      ? 'Verified via Windows PrintService Event 307'
+                      : (normalizedReport.wasSeenInQueue ? 'Verified via Windows spooler polling' : 'Verified via driver dispatch confirmation'))),
+                completedAt: new Date()
+              }
+            });
+          }
+
+          await closeOpenStuckOperatorReview(
+            tx,
+            currentJob.id,
+            'Closed after verified physical completion report from printer agent.'
+          );
+
+          await releaseJobDispatchLeaseInTx(tx, currentJob);
+
+          return {
+            outcome: 'COMPLETED',
+            completedJob: { ...currentJob, status: 'COMPLETED', reservedForRetry: false }
+          };
         }, { maxWait: 5000, timeout: 10000 });
 
-        // Acknowledge receipt to the agent
-        socket.emit('ack_job_completed', { jobId });
-        logger.info(`Job ${jobId} marked COMPLETED and acknowledged to machine ${socket.machineId}`);
+        if (result.outcome === 'COMPLETED' && result.completedJob) {
+          try {
+            emitJobStatusChanged(io, result.completedJob);
+          } catch (emitError) {
+            logger.error(`Failed to emit post-commit COMPLETED job_status_changed for job ${jobId}:`, emitError);
+          }
+        }
+
+        if (result.outcome === 'COMPLETED' || result.outcome === 'ALREADY_COMPLETED') {
+          socket.emit('ack_job_completed', { jobId });
+          if (result.outcome === 'COMPLETED') {
+            logger.info(`Job ${jobId} marked COMPLETED and acknowledged to machine ${socket.machineId}`);
+          }
+        }
       } catch (err) {
         logger.error(`Failed to update job ${jobId} to COMPLETED:`, err);
       }
@@ -622,6 +1041,9 @@ const setupSockets = (io) => {
       logger.warn(`Job ${jobId} physical outcome ambiguous: ${reason}. Keeping status as PRINTING for operator reconciliation.`);
       try {
         await prisma.$transaction(async (tx) => {
+          if (typeof tx.$queryRaw === 'function') {
+            await tx.$queryRaw`SELECT "id" FROM "PrintJob" WHERE "shortId" = ${jobId} FOR UPDATE`;
+          }
           const currentJob = await tx.printJob.findUnique({
             where: { shortId: jobId },
             include: { printerDevice: true }
@@ -637,7 +1059,6 @@ const setupSockets = (io) => {
 
           // Concurrency & Status Guard:
           // An ambiguous event must NEVER alter or record ambiguity on a terminal or non-PRINTING job.
-          // If the job is already COMPLETED, FAILED, or CANCELLED, reject the ambiguity update.
           if (currentJob.status !== 'PRINTING') {
             logger.warn(`Ignoring print_physical_ambiguous for job ${jobId}: current status is ${currentJob.status} (expected PRINTING)`);
             return;
@@ -653,120 +1074,56 @@ const setupSockets = (io) => {
             }
           });
 
-          // Touch updatedAt to reset any cleaner timer while keeping status strictly in PRINTING
+          // Ensure an open operator-review ReconciliationRecord exists idempotently
+          if (
+            tx.reconciliationRecord &&
+            typeof tx.reconciliationRecord.findFirst === 'function' &&
+            typeof tx.reconciliationRecord.create === 'function'
+          ) {
+            const existingReview = await tx.reconciliationRecord.findFirst({
+              where: {
+                printJobId: currentJob.id,
+                discrepancyType: 'STUCK_PRINT_JOB_REQUIRES_OPERATOR_REVIEW',
+                resolved: false
+              }
+            });
+            if (!existingReview) {
+              await tx.reconciliationRecord.create({
+                data: {
+                  paymentId: currentJob.paymentId || null,
+                  printJobId: currentJob.id,
+                  status: 'MANUAL_REVIEW_REQUIRED',
+                  discrepancyType: 'STUCK_PRINT_JOB_REQUIRES_OPERATOR_REVIEW',
+                  details: JSON.stringify({
+                    jobShortId: currentJob.shortId,
+                    priorStatus: 'PRINTING',
+                    reason: reason || 'Ambiguous physical print outcome',
+                    wasSeenInQueue: Boolean(wasSeenInQueue),
+                    message: 'Printer Agent reported an ambiguous physical print outcome. Keep PRINTING locked until operator verifies physical output.'
+                  }),
+                  resolved: false
+                }
+              });
+            }
+          }
+
+          // Touch updatedAt while keeping status strictly in PRINTING
           await tx.printJob.update({
             where: { id: currentJob.id },
             data: { updatedAt: new Date() }
           });
-        });
+        }, { maxWait: 5000, timeout: 10000 });
       } catch (e) {
         logger.error('Error logging ambiguous print outcome:', e);
       }
     });
 
     socket.on('print_physical_error', async (report) => {
-      if (socket.userType !== 'printer' || !socket.machineId) return;
-      const { jobId, error } = report || {};
-      logger.error(`Physical print error for job ${jobId}: ${error}`);
-      try {
-        const currentJob = await prisma.printJob.findUnique({
-          where: { shortId: jobId },
-          include: { printerDevice: true }
-        });
-        if (currentJob && !verifyPrinterDeviceReport(currentJob, report)) return;
-        if (!currentJob || !isValidJobTransition(currentJob.status, 'FAILED')) return;
-
-        // P0: Enforce Machine Ownership
-        if (currentJob.machineId !== socket.machineId) {
-          logger.warn(`Machine ${socket.machineId} attempted to mark job ${jobId} as FAILED, but job belongs to ${currentJob.machineId}`);
-          return;
-        }
-
-        const failedJob = await prisma.printJob.update({
-          where: { shortId: jobId },
-          data: { status: 'FAILED' },
-          include: { document: true, payment: true }
-        });
-
-        // P3-002: Automated Refund on Print Failure
-        if (failedJob.paymentId) {
-          logger.info(`Initiating automated refund for FAILED job ${jobId}...`);
-          const paymentsService = require('./modules/payments/payments.service');
-          await paymentsService.refundPayment(failedJob.shortId);
-        }
-      } catch (err) {
-        logger.error(`Failed to process physical error for job ${jobId}:`, err);
-      }
+      await handleAgentPrintFailure({ report, failureType: 'PHYSICAL' });
     });
 
     socket.on('print_spooler_error', async (report) => {
-      if (socket.userType !== 'printer' || !socket.machineId) {
-        logger.warn(`Non-printer socket ${socket.id} tried to report spooler error`);
-        return;
-      }
-      const { jobId, error } = report || {};
-      logger.error(`Print spooler failed for job ${jobId}: ${error}`);
-      try {
-        // Validate state transition before updating
-        const currentJob = await prisma.printJob.findUnique({
-          where: { shortId: jobId },
-          include: { printerDevice: true }
-        });
-        if (currentJob && !verifyPrinterDeviceReport(currentJob, report)) return;
-        if (!currentJob || !isValidJobTransition(currentJob.status, 'FAILED')) {
-          logger.warn(`Ignoring spooler error for job ${jobId}: invalid transition from ${currentJob?.status}`);
-          return;
-        }
-
-        // P0: Enforce Machine Ownership
-        if (currentJob.machineId !== socket.machineId) {
-          logger.warn(`Machine ${socket.machineId} attempted to mark job ${jobId} spooler error, but job belongs to ${currentJob.machineId}`);
-          return;
-        }
-
-        const failedJob = await prisma.printJob.update({
-          where: { shortId: jobId },
-          data: { status: 'FAILED' },
-          include: { document: true, payment: true }
-        });
-
-        if (failedJob.paymentId && failedJob.payment?.status === 'SUCCESS') {
-          const cashSettlementService = require('./services/cashSettlement.service');
-          if (cashSettlementService.isCashAtCounterPayment(failedJob)) {
-            try {
-              const review = await cashSettlementService.recordManualCashSettlementReview({
-                job: failedJob,
-                code: 'PRINT_SPOOLER_FAILURE',
-                reason: error || 'Printer Agent could not submit the document.'
-              });
-              if (review?.created) {
-                logger.warn(`Manual cash settlement review created for failed job ${jobId}.`);
-              }
-            } catch (reviewError) {
-              logger.error(`Could not record manual cash settlement review for job ${jobId}:`, reviewError);
-            }
-          } else {
-            try {
-              const paymentsService = require('./modules/payments/payments.service');
-              await paymentsService.refundPayment(
-                failedJob.shortId,
-                null,
-                `Automatic refund: Printer Agent could not submit the document. ${error || 'Unknown spooler error'}`,
-                {
-                  initiatedBy: 'SYSTEM',
-                  preserveJobStatus: true,
-                  idempotencyKey: `agent_spooler_failure_${failedJob.id}_${failedJob.paymentId}`
-                }
-              );
-            } catch (refundError) {
-              logger.error(`Automatic refund failed for spooler error on job ${jobId}:`, refundError);
-            }
-          }
-        }
-      } catch (err) {
-        logger.error(`Failed to update job ${jobId} to FAILED:`, err);
-        io.to(`machine_${socket.machineId}`).emit('job_status_changed', { id: 'error', shortId: jobId, status: 'FAILED', error });
-      }
+      await handleAgentPrintFailure({ report, failureType: 'SPOOLER' });
     });
 
     socket.on('disconnect', async (reason) => {

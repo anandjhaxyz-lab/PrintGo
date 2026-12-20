@@ -8,6 +8,10 @@ jest.mock('../src/utils/prisma', () => ({
     findMany: jest.fn()
   },
   printHistory: { create: jest.fn() },
+  payment: {
+    updateMany: jest.fn(),
+    findUnique: jest.fn()
+  },
   refund: {
     findFirst: jest.fn(),
     create: jest.fn()
@@ -15,7 +19,9 @@ jest.mock('../src/utils/prisma', () => ({
   reconciliationRecord: {
     findFirst: jest.fn(),
     create: jest.fn()
-  }
+  },
+  $transaction: jest.fn(),
+  $executeRawUnsafe: jest.fn().mockResolvedValue(1)
 }));
 
 jest.mock('../src/services/redisClient', () => ({ connection: null }));
@@ -44,6 +50,8 @@ const makeDeviceJob = (overrides = {}) => ({
   pageRangeType: 'all',
   customRange: null,
   cost: 20,
+  paymentId: 'payment-default',
+  payment: { id: 'payment-default', status: 'SUCCESS', authorizedPrintAttempts: 0, legacyAttemptsUnknown: false },
   encryptedKey: 'encrypted-key',
   iv: 'iv-data',
   document: {
@@ -74,11 +82,15 @@ describe('Backend device-bound PrintJob dispatch gate', () => {
     process.env.ENABLE_MULTI_PRINTER_DISPATCH = 'true';
     prisma.printJob.updateMany.mockResolvedValue({ count: 1 });
     prisma.printJob.findMany.mockResolvedValue([]);
+    prisma.payment.updateMany.mockResolvedValue({ count: 1 });
+    prisma.payment.findUnique.mockResolvedValue({ status: 'SUCCESS', authorizedPrintAttempts: 0, legacyAttemptsUnknown: false });
     prisma.reconciliationRecord.findFirst.mockResolvedValue(null);
     prisma.printHistory.create.mockResolvedValue({ id: 'history-1' });
     prisma.refund.findFirst.mockResolvedValue(null);
     prisma.refund.create.mockResolvedValue({ id: 'refund-failed-1', status: 'FAILED' });
     prisma.reconciliationRecord.create.mockResolvedValue({ id: 'rec-1' });
+    prisma.$executeRawUnsafe.mockResolvedValue(1);
+    prisma.$transaction.mockImplementation(async (callback) => callback(prisma));
     paymentsService.refundPayment.mockResolvedValue({ status: 'REFUNDED' });
   });
 
@@ -99,9 +111,15 @@ describe('Backend device-bound PrintJob dispatch gate', () => {
       where: {
         shortId: job.shortId,
         status: 'WAITING',
-        printerDeviceId: 'device-epson'
+        printerDeviceId: 'device-epson',
+        printAttempts: { lt: 3 },
+        legacyAttemptsUnknown: false
       },
-      data: { status: 'PRINTING' }
+      data: {
+        status: 'PRINTING',
+        printAttempts: { increment: 1 },
+        reservedForRetry: false
+      }
     });
     expect(io.to).toHaveBeenCalledWith('machine_machine-a');
     expect(room.emit).toHaveBeenCalledWith('physical_print_job', expect.objectContaining({
@@ -128,7 +146,7 @@ describe('Backend device-bound PrintJob dispatch gate', () => {
         status: 'WAITING',
         printerDeviceId: 'device-epson'
       },
-      data: { status: 'CANCELLED' }
+      data: { status: 'CANCELLED', reservedForRetry: false }
     });
     expect(prisma.printHistory.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
@@ -175,7 +193,7 @@ describe('Backend device-bound PrintJob dispatch gate', () => {
         status: 'WAITING',
         printerDeviceId: 'device-epson'
       },
-      data: { status: 'CANCELLED' }
+      data: { status: 'CANCELLED', reservedForRetry: false }
     });
     expect(paymentsService.refundPayment).toHaveBeenCalledWith(
       job.shortId,
@@ -207,7 +225,7 @@ describe('Backend device-bound PrintJob dispatch gate', () => {
         status: 'WAITING',
         printerDeviceId: 'device-epson'
       },
-      data: { status: 'CANCELLED' }
+      data: { status: 'CANCELLED', reservedForRetry: false }
     });
     expect(paymentsService.refundPayment).toHaveBeenCalledTimes(1);
     expect(room.emit).not.toHaveBeenCalledWith('physical_print_job', expect.any(Object));
@@ -272,9 +290,15 @@ describe('Backend device-bound PrintJob dispatch gate', () => {
       where: {
         shortId: legacy.shortId,
         status: 'WAITING',
-        printerDeviceId: null
+        printerDeviceId: null,
+        printAttempts: { lt: 3 },
+        legacyAttemptsUnknown: false
       },
-      data: { status: 'PRINTING' }
+      data: {
+        status: 'PRINTING',
+        printAttempts: { increment: 1 },
+        reservedForRetry: false
+      }
     });
     const emitted = room.emit.mock.calls.find(([event]) => event === 'physical_print_job');
     expect(emitted).toBeDefined();
@@ -305,7 +329,7 @@ describe('Backend device-bound PrintJob dispatch gate', () => {
         status: 'WAITING',
         printerDeviceId: job.printerDeviceId
       },
-      data: { status: 'CANCELLED' }
+      data: { status: 'CANCELLED', reservedForRetry: false }
     });
 
     // Refund is attempted once with the stable idempotency key.

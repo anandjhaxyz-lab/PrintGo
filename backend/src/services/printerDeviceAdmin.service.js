@@ -43,7 +43,7 @@ async function assertNoActiveDispatchLease(tx, printerDeviceId, options = {}, no
     select: { id: true, shortId: true, status: true }
   });
 
-  const isTerminal = !job || ['COMPLETED', 'FAILED', 'CANCELLED'].includes(job.status);
+  const isTerminal = !job || ['COMPLETED', 'FAILED', 'CANCELLED', 'CANCELLED_AFTER_PARTIAL_PRINT'].includes(job.status);
   if (!isTerminal) {
     if (options.forceReconcileLease === true) {
       const operatorReason = validateReason(options.reason);

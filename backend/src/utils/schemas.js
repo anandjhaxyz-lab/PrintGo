@@ -56,7 +56,9 @@ const createJobSchema = z.object({
 
 const updateJobStatusSchema = z.object({
   body: z.object({
-    status: z.enum(['PENDING_PAYMENT', 'WAITING', 'PRINTING', 'COMPLETED', 'FAILED', 'CANCELLED']),
+    status: z.enum(['PENDING_PAYMENT', 'WAITING', 'PRINTING', 'COMPLETED', 'FAILED', 'CANCELLED', 'CANCELLED_AFTER_PARTIAL_PRINT']),
+    pagesPrinted: z.number().int().nullable().optional(),
+    pagesPrintedUnknown: z.boolean().optional(),
     reason: z.string().optional(),
     evidence: z.string().optional(),
     physicalConfirmation: z.boolean().optional(),
@@ -71,7 +73,9 @@ const updateJobStatusSchema = z.object({
 
 const resolveAmbiguitySchema = z.object({
   body: z.object({
-    outcome: z.enum(['COMPLETED', 'FAILED']),
+    outcome: z.enum(['COMPLETED', 'FAILED', 'CANCELLED_AFTER_PARTIAL_PRINT']),
+    pagesPrinted: z.number().int().nullable().optional(),
+    pagesPrintedUnknown: z.boolean().optional(),
     reason: z.string().optional(),
     evidence: z.string().optional(),
     physicalConfirmation: z.boolean().optional(),

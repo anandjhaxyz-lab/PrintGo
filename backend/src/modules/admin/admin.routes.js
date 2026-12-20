@@ -37,14 +37,9 @@ router.post('/jobs/:shortId/confirm-cash-return', restrictTo('SUPERADMIN'), admi
 
 router.post('/dispatch-job', restrictTo('SUPERADMIN'), async (req, res, next) => {
   try {
-    const { shortId } = req.body;
-    // Historical guard: job ab36197e must NEVER be dispatched or retried
-    if (shortId === 'ab36197e') {
-      return res.status(400).json({ success: false, error: 'Historical baseline job ab36197e is protected and cannot be retried or dispatched' });
-    }
-    const { startPrintingProcess } = require('../../services/queueService');
-    await startPrintingProcess(shortId, req.app.get('io'));
-    res.json({ success: true, message: `Dispatched ${shortId}` });
+    const { dispatchOrRetryPrintJob } = require('../../services/adminDispatchRetry.service');
+    const result = await dispatchOrRetryPrintJob({ body: req.body, user: req.user, io: req.app.get('io') });
+    return res.status(result.statusCode).json(result.payload);
   } catch (e) {
     next(e);
   }
@@ -86,21 +81,20 @@ router.post('/reconcile-job', restrictTo('SUPERADMIN', 'FRANCHISEE'), async (req
       return res.status(400).json({ success: false, error: 'pagesPrintedUnknown is only valid with CANCELLED_AFTER_PARTIAL_PRINT.' });
     }
 
-    // Validate operator reason: minimum 10 non-whitespace characters, max 500
+    // Validate operator reason using shared UP-04 non-whitespace validator
+    const { validateOperatorReason } = require('../../utils/stateMachine');
     const rawReason = reason || evidence;
-    const operatorReason = typeof rawReason === 'string' ? rawReason.trim() : '';
-    if (operatorReason.length < 10) {
+    const reasonCheck = validateOperatorReason(rawReason);
+    if (!reasonCheck.valid) {
+      const message = reasonCheck.error.includes('exceed')
+        ? reasonCheck.error
+        : 'An operator reason of at least 10 non-whitespace characters is required.';
       return res.status(400).json({
         success: false,
-        error: 'An operator reason of at least 10 non-whitespace characters is required.'
+        error: message
       });
     }
-    if (operatorReason.length > 500) {
-      return res.status(400).json({
-        success: false,
-        error: 'Operator reason cannot exceed 500 characters.'
-      });
-    }
+    const operatorReason = reasonCheck.sanitized;
 
     // Physical confirmation check for COMPLETED:
     if (outcome === 'COMPLETED') {
@@ -177,7 +171,8 @@ router.post('/reconcile-job', restrictTo('SUPERADMIN', 'FRANCHISEE'), async (req
       ipAddress: req.ip
     }, req.user);
 
-    req.app.get('io')?.emit('job_status_changed', updatedJob);
+    // Scoped job_status_changed events are already emitted by the Prisma
+    // printJob.update extension; never broadcast raw updatedJob globally.
 
     return res.json({
       success: true,
