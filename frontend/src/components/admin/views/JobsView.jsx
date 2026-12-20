@@ -114,6 +114,8 @@ export const JobsView = ({ jobs, machines, onRefresh, onReconcileJob }) => {
       case 'FAILED':
       case 'CANCELLED':
         return <span style={{ padding: '3px 8px', borderRadius: '9999px', fontSize: '0.75rem', fontWeight: 600, background: '#fef2f2', color: '#dc2626' }}>{status}</span>;
+      case 'CANCELLED_AFTER_PARTIAL_PRINT':
+        return <span style={{ padding: '3px 8px', borderRadius: '9999px', fontSize: '0.75rem', fontWeight: 600, background: '#fffbeb', color: '#b45309', border: '1px solid #fcd34d' }}>{status}</span>;
       default:
         return <span style={{ padding: '3px 8px', borderRadius: '9999px', fontSize: '0.75rem', fontWeight: 600, background: '#f8fafc', color: '#475569' }}>{status}</span>;
     }
@@ -224,6 +226,7 @@ export const JobsView = ({ jobs, machines, onRefresh, onReconcileJob }) => {
           <option value="COMPLETED">COMPLETED</option>
           <option value="FAILED">FAILED</option>
           <option value="CANCELLED">CANCELLED</option>
+          <option value="CANCELLED_AFTER_PARTIAL_PRINT">CANCELLED_AFTER_PARTIAL_PRINT</option>
           <option value="PENDING_PAYMENT">PENDING_PAYMENT</option>
         </select>
 

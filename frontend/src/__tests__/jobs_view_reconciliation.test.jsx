@@ -56,4 +56,23 @@ describe('JobsView ambiguous PRINTING reconciliation', () => {
     });
     expect(screen.getByRole('button', { name: 'Save audited outcome' }).disabled).toBe(false);
   });
+
+  it('displays CANCELLED_AFTER_PARTIAL_PRINT status filter option and badge', () => {
+    render(<JobsView jobs={[{
+      id: 'job-3',
+      shortId: 'part0001',
+      status: 'CANCELLED_AFTER_PARTIAL_PRINT',
+      originalName: 'partial.pdf',
+      createdAt: '2026-12-09T15:14:54.962Z',
+      cost: 10
+    }]} machines={[]} onRefresh={vi.fn()} />);
+
+    const option = screen.getByRole('option', { name: 'CANCELLED_AFTER_PARTIAL_PRINT' });
+    expect(option.value).toBe('CANCELLED_AFTER_PARTIAL_PRINT');
+    const matches = screen.getAllByText('CANCELLED_AFTER_PARTIAL_PRINT');
+    expect(matches.length).toBe(2);
+    const badge = matches.find((el) => el.tagName === 'SPAN');
+    expect(badge).toBeTruthy();
+    expect(badge.style.color).toBe('rgb(180, 83, 9)');
+  });
 });
