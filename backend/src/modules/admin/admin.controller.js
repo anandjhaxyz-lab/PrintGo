@@ -2,6 +2,7 @@ const prisma = require('../../utils/prisma');
 const AppError = require('../../utils/AppError');
 const { computeIsOnline } = require('../machines/machines.service');
 const { computePrinterAvailability } = require('../../services/printerAvailability.service');
+const { emitJobStatusChangedIfNotGlobal } = require('../../utils/jobSocketEvents');
 
 // Prisma BigInt fields must be converted before sending nested admin records
 // through Express JSON responses. Dates retain their standard ISO JSON format.
@@ -629,12 +630,7 @@ exports.confirmCashPayment = async (req, res, next) => {
         io.to(customerSessionId).emit('kiosk_payment_success', { jobId: updatedJob.shortId });
       }
       io.to(`job_${updatedJob.shortId}`).emit('kiosk_payment_success', { jobId: updatedJob.shortId });
-      io.to(`job_${updatedJob.shortId}`).emit('job_status_changed', updatedJob);
-      if (updatedJob.machine?.companyId) {
-        io.to(`company_${updatedJob.machine.companyId}`).emit('job_status_changed', updatedJob);
-      }
-      io.to('superadmins').emit('job_status_changed', updatedJob);
-      io.to('admins').emit('job_status_changed', updatedJob);
+      emitJobStatusChangedIfNotGlobal(io, updatedJob);
     }
 
     // Dispatch print job through existing print queue exactly once
