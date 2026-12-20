@@ -383,7 +383,10 @@ describe('P1-02: Reconnect Reconciliation & False Success Prevention', () => {
     const origFindMany = prisma.printJob.findMany;
     const origFindUnique = prisma.printJob.findUnique;
     const origUpdate = prisma.printJob.update;
+    const origUpdateMany = prisma.printJob.updateMany;
     const origHistoryCreate = prisma.printHistory.create;
+    const origTransaction = prisma.$transaction;
+    const origQueryRaw = prisma.$queryRaw;
 
     try {
       // Intercept the background recovery IIFE so it never reaches the real PrismaClient
@@ -396,6 +399,9 @@ describe('P1-02: Reconnect Reconciliation & False Success Prevention', () => {
         document: { id: 'doc-1' }
       });
       prisma.printJob.update = jest.fn();
+      prisma.printJob.updateMany = jest.fn().mockResolvedValue({ count: 0 });
+      prisma.$transaction = jest.fn(async (cb) => cb(prisma));
+      prisma.$queryRaw = jest.fn().mockResolvedValue([]);
       prisma.printHistory.create = jest.fn();
 
       let registeredHandlers = {};
@@ -445,7 +451,10 @@ describe('P1-02: Reconnect Reconciliation & False Success Prevention', () => {
       prisma.printJob.findMany = origFindMany;
       prisma.printJob.findUnique = origFindUnique;
       prisma.printJob.update = origUpdate;
+      prisma.printJob.updateMany = origUpdateMany;
       prisma.printHistory.create = origHistoryCreate;
+      prisma.$transaction = origTransaction;
+      prisma.$queryRaw = origQueryRaw;
     }
   });
 

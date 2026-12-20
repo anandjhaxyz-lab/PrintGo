@@ -19,6 +19,10 @@ try {
 }
 const SpoolerMonitor = require('./src/spooler');
 const JobJournal = require('./src/journal');
+const {
+  handleDuplicatePhysicalJobReplay,
+  processReconcileActiveJobs
+} = require('./src/reconnectReconciliation');
 const { PrinterFleetManager } = require('./src/printerFleetManager');
 const { PrinterDeviceQueue } = require('./src/printerDeviceQueue');
 const { PrinterDispatchAuthorizer } = require('./src/dispatchAuthorization');
@@ -472,131 +476,31 @@ socket.on('connect_error', (err) => {
 
 socket.on('ack_job_completed', ({ jobId }) => {
   console.log(`✅ Backend acknowledged completion for Job ${jobId}`);
-  journal.recordAcknowledged(jobId);
+  try {
+    const res = journal.recordAcknowledged(jobId);
+    if (res && typeof res.then === 'function') {
+      Promise.resolve(res).catch((err) => {
+        console.error(`Failed to persist ack_job_completed for Job ${jobId}:`, err?.message || err);
+      });
+    }
+  } catch (err) {
+    console.error(`Failed to persist ack_job_completed for Job ${jobId}:`, err?.message || err);
+  }
 });
 
 socket.on('reconcile_active_jobs', ({ requestId, jobIds = [], jobBindings = {} } = {}) => {
   console.log(`🔍 Received reconciliation request [ReqID: ${requestId || 'legacy'}] from backend for jobs:`, jobIds);
-
-  const bindingForJob = (jobId, entry) => {
-    const hasServerBinding = Object.prototype.hasOwnProperty.call(jobBindings || {}, jobId);
-    const serverBinding = hasServerBinding ? (jobBindings[jobId] || {}) : null;
-    const journalBinding = entry && entry.printerDeviceId
-      ? {
-          printerDeviceId: entry.printerDeviceId,
-          windowsPrinterName: entry.windowsPrinterName || null
-        }
-      : {};
-
-    if (hasServerBinding) {
-      const serverId = serverBinding.printerDeviceId || null;
-      const serverQueue = serverBinding.windowsPrinterName || null;
-      const localId = journalBinding.printerDeviceId || null;
-      const localQueue = journalBinding.windowsPrinterName || null;
-      return {
-        binding: serverBinding,
-        mismatch: Boolean(entry && (serverId !== localId || serverQueue !== localQueue))
-      };
-    }
-
-    return { binding: journalBinding, mismatch: false };
-  };
-
-  // A corrupted journal is never evidence that a job was not dispatched.
-  if (journal.isCorrupted) {
-    console.error(`🔥 FAIL-CLOSED GUARD: Local journal is corrupted/unreadable (${journal.corruptionReason}). Refusing to report NOT_DISPATCHED!`);
-    for (const jobId of jobIds) {
-      const { binding } = bindingForJob(jobId, null);
-      socket.emit('print_physical_ambiguous', {
-        jobId,
-        requestId,
-        reason: `Local journal corrupted/unreadable: ${journal.corruptionReason}. Manual verification required.`,
-        wasSeenInQueue: false,
-        ...binding
-      });
-    }
-    return;
-  }
-
-  for (const jobId of jobIds) {
-    const entry = journal.getJob(jobId);
-    const { binding, mismatch } = bindingForJob(jobId, entry);
-
-    if (mismatch) {
-      console.warn(`⚠️ Journal physical-printer binding differs from the backend job record for ${jobId}. Reporting AMBIGUOUS.`);
-      socket.emit('print_physical_ambiguous', {
-        jobId,
-        requestId,
-        reason: 'Journal PrinterDevice identity does not match the current database job binding.',
-        wasSeenInQueue: false,
-        ...binding
-      });
-    } else if (!entry) {
-      // Backend-supplied binding lets the Agent prove an unseen device-bound
-      // job was never received without guessing its PrinterDevice identity.
-      console.log(`📡 Job ${jobId} was never recorded in local journal.`);
-      socket.emit('job_reconciliation_report', {
-        requestId,
-        jobId,
-        status: 'NOT_DISPATCHED',
-        ...binding
-      });
-    } else if (journal.isCorruptedEntry(entry)) {
-      console.warn(`⚠️ Incomplete/corrupted journal entry for Job ${jobId}. Reporting AMBIGUOUS.`);
-      socket.emit('print_physical_ambiguous', {
-        jobId,
-        requestId,
-        reason: 'Incomplete or malformed journal entry (missing required state)',
-        wasSeenInQueue: false,
-        ...binding
-      });
-    } else if (entry.state === 'RECEIVED') {
-      // Proved never dispatched to spooler: safe to request re-dispatch.
-      console.log(`📡 Job ${jobId} was received but never dispatched to spooler locally.`);
-      socket.emit('job_reconciliation_report', {
-        requestId,
-        jobId,
-        status: 'NOT_DISPATCHED',
-        ...binding
-      });
-    } else if (entry.state === 'DISPATCH_INTENT') {
-      // Driver dispatch intent without confirmed spooler handoff is ambiguous.
-      console.warn(`⚠️ AMBIGUOUS DISPATCH: Job ${jobId} crashed during driver dispatch intent.`);
-      socket.emit('print_physical_ambiguous', {
-        jobId,
-        requestId,
-        reason: 'Agent crashed during driver dispatch intent window (unconfirmed spooler handoff)',
-        wasSeenInQueue: false,
-        ...binding
-      });
-    } else if (['COMPLETED_LOCALLY', 'ACKNOWLEDGED'].includes(entry.state)) {
-      console.log(`📡 Reporting existing completion evidence for Job ${jobId} (state: ${entry.state})`);
-      socket.emit('print_physical_success', {
-        jobId,
-        requestId,
-        reconciled: true,
-        dispatchedAt: entry.dispatchedAt || entry.dispatchIntentAt,
-        completedAt: entry.completedAt,
-        ...binding
-      });
-    } else if (['SPOOLER_ACCEPTED', 'DISPATCHED_TO_SPOOLER', 'SPOOLING'].includes(entry.state)) {
-      console.log(`📡 Job ${jobId} was accepted by spooler prior to Agent restart. Reporting AMBIGUOUS.`);
-      socket.emit('print_physical_ambiguous', {
-        jobId,
-        requestId,
-        reason: 'Spooler accepted job before agent restart; physical clearance unverified',
-        wasSeenInQueue: true,
-        ...binding
-      });
-    } else {
-      socket.emit('job_reconciliation_report', {
-        requestId,
-        jobId,
-        status: entry.state,
-        ...binding
-      });
-    }
-  }
+  processReconcileActiveJobs({
+    requestId,
+    jobIds,
+    jobBindings,
+    journal,
+    socket,
+    isJobActive: (jobId) =>
+      activePrintJobIds.has(jobId) ||
+      Boolean(spoolerMonitor && typeof spoolerMonitor.isPollingJob === 'function' && spoolerMonitor.isPollingJob(jobId)) ||
+      Boolean(fleetManager && typeof fleetManager.isPollingJob === 'function' && fleetManager.isPollingJob(jobId))
+  });
 });
 
 // checkPrinterStatus logic has been moved to src/spooler.js
@@ -713,26 +617,13 @@ const processPhysicalPrintJob = async (jobData) => {
 
   // Duplicate delivery must distinguish durable completion from uncertain
   // driver handoff. A dispatch intent is NOT proof of physical completion.
-  const replayDisposition = journal.getReplayDisposition(jobData.jobId);
-  if (replayDisposition === 'COMPLETED') {
-    console.warn(`⚠️ IDEMPOTENCY GUARD: Job ${jobData.jobId} has durable local completion evidence. Refusing duplicate physical print.`);
-    socket.emit('print_physical_success', { jobId: jobData.jobId, alreadyDispatched: true, ...deviceBinding });
-    return;
-  }
-
-  if (replayDisposition === 'AMBIGUOUS') {
-    const journalState = existingJournalEntry?.state || 'UNKNOWN';
-    const spoolerMayHaveAccepted = ['DISPATCH_INTENT', 'DISPATCHED_TO_SPOOLER', 'SPOOLER_ACCEPTED', 'SPOOLING'].includes(journalState);
-    const reason = journal.isCorrupted
-      ? `Local journal corrupted/unreadable: ${journal.corruptionReason}. Manual verification required.`
-      : `Duplicate job delivery found journal state "${journalState}" without durable physical-completion evidence. Manual verification required; automatic reprint refused.`;
-    console.warn(`⚠️ AMBIGUOUS DUPLICATE: ${jobData.jobId}: ${reason}`);
-    socket.emit('print_physical_ambiguous', {
-      jobId: jobData.jobId,
-      reason,
-      wasSeenInQueue: spoolerMayHaveAccepted,
-      ...deviceBinding
-    });
+  const replayOutcome = handleDuplicatePhysicalJobReplay({
+    jobData,
+    journal,
+    socket,
+    deviceBinding
+  });
+  if (replayOutcome.handled) {
     return;
   }
 
@@ -1035,9 +926,18 @@ const processPhysicalPrintJob = async (jobData) => {
       ].includes(journalEntry.state));
 
     if (mayHaveReachedDriver) {
+      const reason = `Agent error after durable dispatch intent: ${error.message}`;
+      if (!journal.isCorrupted && typeof journal.recordAmbiguous === 'function') {
+        try {
+          const res = journal.recordAmbiguous(jobData.jobId, { reason, wasSeenInQueue: false, ...deviceBinding });
+          if (res && typeof res.then === 'function') {
+            Promise.resolve(res).catch(() => {});
+          }
+        } catch (_) {}
+      }
       socket.emit('print_physical_ambiguous', {
         jobId: jobData.jobId,
-        reason: `Agent error after durable dispatch intent: ${error.message}`,
+        reason,
         wasSeenInQueue: false,
         ...deviceBinding
       });
