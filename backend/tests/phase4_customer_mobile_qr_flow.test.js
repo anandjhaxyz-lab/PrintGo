@@ -403,6 +403,25 @@ async function runTestSuite() {
     printerQrIds: new Set()
   };
 
+  async function createConfirmedPaymentFixture(amount, tag) {
+    const payment = await prisma.payment.create({
+      data: {
+        amount,
+        currency: 'INR',
+        type: 'PRINT_JOB',
+        status: 'SUCCESS',
+        paymentMethod: 'upi',
+        paymentGroup: 'upi',
+        gatewayOrderId: `phase4_${tag}_${runId}_${crypto.randomBytes(3).toString('hex')}`,
+        paidAt: new Date(),
+        authorizedPrintAttempts: 0,
+        legacyAttemptsUnknown: false
+      }
+    });
+    tracker.paymentIds.add(payment.id);
+    return payment;
+  }
+
   try {
     // Setup Test Fixtures (run-scoped unique fields)
     const company = await prisma.company.upsert({
@@ -805,11 +824,13 @@ async function runTestSuite() {
     });
     tracker.documentIds.add(routingDoc.id);
 
+    const routingPayment = await createConfirmedPaymentFixture(10, 'case11');
     const routingJob = await prisma.printJob.create({
       data: {
         shortId: 'rt' + crypto.randomBytes(3).toString('hex'),
         machineId: machineA.id,
         documentId: routingDoc.id,
+        paymentId: routingPayment.id,
         status: 'WAITING',
         cost: 10,
         color: 'bw',
@@ -820,8 +841,9 @@ async function runTestSuite() {
     });
     tracker.jobIds.add(routingJob.id);
 
-    await queueService.startPrintingProcess(routingJob.shortId, mockIo);
+    const dispatchResult = await queueService.startPrintingProcess(routingJob.shortId, mockIo);
     await new Promise(r => setTimeout(r, 200));
+    assert(dispatchResult && dispatchResult.code !== 'PAYMENT_NOT_CONFIRMED', `Expected confirmed payment for Case 11 dispatch, got ${dispatchResult?.code}`);
 
     // Verify socket emission
     const targetRoom = `machine_${machineA.id}`;
@@ -900,11 +922,13 @@ async function runTestSuite() {
     });
     tracker.documentIds.add(dummyDoc.id);
 
+    const disconnectedPayment = await createConfirmedPaymentFixture(10, 'case14');
     const freshJob = await prisma.printJob.create({
       data: {
         shortId: 'disc' + crypto.randomBytes(2).toString('hex'),
         machineId: machineA.id,
         documentId: dummyDoc.id,
+        paymentId: disconnectedPayment.id,
         status: 'WAITING',
         cost: 10,
         color: 'bw',
@@ -917,8 +941,12 @@ async function runTestSuite() {
 
     // Worker processes job without agent acknowledgment
     const nullIo = { to: () => ({ emit: () => {} }) };
-    await queueService.startPrintingProcess(freshJob.shortId, nullIo);
+    const dispatchResult = await queueService.startPrintingProcess(freshJob.shortId, nullIo);
     await new Promise(r => setTimeout(r, 200));
+    assert(
+      dispatchResult?.success === true,
+      `Expected Case 14 dispatch success === true, got ${dispatchResult?.code || dispatchResult?.success}`
+    );
 
     const checked = await prisma.printJob.findUnique({ where: { shortId: freshJob.shortId } });
     assert(checked.status === 'PRINTING' || checked.status === 'WAITING', `Job status must be valid, got ${checked.status}`);
