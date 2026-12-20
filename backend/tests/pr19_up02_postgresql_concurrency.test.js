@@ -174,7 +174,6 @@ describe('UP-02: PostgreSQL Transaction-Wide Sibling Concurrency & Attempt Ceili
             machineId: defaultMachine.id,
             displayName: 'Epson UP02 Test',
             windowsPrinterName: 'EPSON L6460 Series',
-            queueNameKey: 'epson l6460 series',
             status: 'ACTIVE',
             approvedAt: new Date(),
             approvedBy: 'super-01'
@@ -186,6 +185,16 @@ describe('UP-02: PostgreSQL Transaction-Wide Sibling Concurrency & Attempt Ceili
       } catch (schemaErr) {
         defaultMachine = null;
         defaultPrinterDevice = null;
+        if (schemaErr?.name === 'PrismaClientValidationError') {
+          throw schemaErr;
+        }
+        const isSchemaCompatibilityError =
+          schemaErr?.code === 'P2021' ||
+          schemaErr?.code === 'P2022' ||
+          /does not exist|column .* does not exist|relation .* does not exist/i.test(schemaErr?.message || '');
+        if (!isSchemaCompatibilityError) {
+          throw schemaErr;
+        }
         schemaBlocker =
           `Outdated printgo_disposable_target schema on port 5433 prevented Machine/PrinterDevice/PrintHistory fixture setup (${schemaErr.code || 'SCHEMA_ERROR'}: ${schemaErr.message.split('\n').pop().trim()})`;
       }
