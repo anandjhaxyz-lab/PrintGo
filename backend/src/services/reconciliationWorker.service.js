@@ -67,6 +67,8 @@ async function claimRecord(options = {}) {
         FROM "ReconciliationRecord"
         WHERE id = $1
           AND resolved = false
+          AND COALESCE(status, '') <> 'MANUAL_REVIEW_REQUIRED'
+          AND COALESCE("discrepancyType", '') <> 'STUCK_PRINT_JOB_REQUIRES_OPERATOR_REVIEW'
           AND "dispatchState" NOT IN ('MANUAL_REVIEW_REQUIRED', 'GATEWAY_FAILED')
           AND ("leaseExpiresAt" IS NULL OR "leaseExpiresAt" < clock_timestamp())
         FOR UPDATE SKIP LOCKED
@@ -88,6 +90,8 @@ async function claimRecord(options = {}) {
         SELECT id
         FROM "ReconciliationRecord"
         WHERE resolved = false
+          AND COALESCE(status, '') <> 'MANUAL_REVIEW_REQUIRED'
+          AND COALESCE("discrepancyType", '') <> 'STUCK_PRINT_JOB_REQUIRES_OPERATOR_REVIEW'
           AND "dispatchState" NOT IN ('MANUAL_REVIEW_REQUIRED', 'GATEWAY_FAILED')
           AND ("leaseExpiresAt" IS NULL OR "leaseExpiresAt" < clock_timestamp())
         ORDER BY "leaseExpiresAt" ASC NULLS FIRST, "createdAt" ASC

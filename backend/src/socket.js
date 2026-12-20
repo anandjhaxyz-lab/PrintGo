@@ -775,6 +775,7 @@ const setupSockets = (io) => {
                     printJobId: currentJob.id,
                     status: 'MANUAL_REVIEW_REQUIRED',
                     discrepancyType: 'STUCK_PRINT_JOB_REQUIRES_OPERATOR_REVIEW',
+                    dispatchState: 'MANUAL_REVIEW_REQUIRED',
                     details: JSON.stringify({
                       jobShortId: currentJob.shortId,
                       priorStatus: 'PRINTING',
@@ -1094,6 +1095,7 @@ const setupSockets = (io) => {
                   printJobId: currentJob.id,
                   status: 'MANUAL_REVIEW_REQUIRED',
                   discrepancyType: 'STUCK_PRINT_JOB_REQUIRES_OPERATOR_REVIEW',
+                  dispatchState: 'MANUAL_REVIEW_REQUIRED',
                   details: JSON.stringify({
                     jobShortId: currentJob.shortId,
                     priorStatus: 'PRINTING',

@@ -154,13 +154,39 @@ function reopenQfiJournal(journalPath) {
   return new JobJournal(journalPath, qfiJournalOptions(journalPath));
 }
 
-async function setupFixtures() {
-  await prisma.printHistory.deleteMany({});
+async function cleanupQfiRecords(extraJobIds = [], extraPaymentIds = []) {
+  const existingQfiJobs = await prisma.printJob.findMany({
+    where: { shortId: { startsWith: 'qfi_' } },
+    select: { id: true }
+  });
+  const qfiJobIds = Array.from(new Set([...existingQfiJobs.map(j => j.id), ...extraJobIds]));
+
+  const recOr = [
+    { paymentId: { startsWith: 'pay_id_qfi_' } },
+    { details: { contains: '"jobShortId":"qfi_' } }
+  ];
+  if (extraPaymentIds.length > 0) {
+    recOr.push({ paymentId: { in: extraPaymentIds } });
+  }
+  if (qfiJobIds.length > 0) {
+    recOr.push({ printJobId: { in: qfiJobIds } });
+  }
+
+  await prisma.reconciliationRecord.deleteMany({ where: { OR: recOr } });
+  await prisma.printHistory.deleteMany({
+    where: qfiJobIds.length > 0
+      ? { OR: [{ printJobId: { in: qfiJobIds } }, { printJob: { shortId: { startsWith: 'qfi_' } } }] }
+      : { printJob: { shortId: { startsWith: 'qfi_' } } }
+  });
   await prisma.printJob.deleteMany({ where: { shortId: { startsWith: 'qfi_' } } });
   await prisma.payment.deleteMany({ where: { gatewayOrderId: { startsWith: 'pay_qfi_' } } });
   await prisma.machine.deleteMany({ where: { id: { startsWith: 'mach_qfi_' } } });
   await prisma.company.deleteMany({ where: { id: { startsWith: 'comp_qfi_' } } });
   await prisma.document.deleteMany({ where: { id: { startsWith: 'doc_qfi_' } } });
+}
+
+async function setupFixtures() {
+  await cleanupQfiRecords();
 
   const company = await prisma.company.create({
     data: {
@@ -224,6 +250,8 @@ async function runTests() {
 
   let passed = 0;
   let failed = 0;
+  const createdQfiJobIds = [];
+  const createdQfiPaymentIds = [];
 
   function report(name, success, details = '') {
     if (success) {
@@ -250,6 +278,7 @@ async function runTests() {
         paidAt: new Date()
       }
     });
+    createdQfiPaymentIds.push(payment.id);
 
     const job = await prisma.printJob.create({
       data: {
@@ -265,6 +294,7 @@ async function runTests() {
       },
       include: { payment: true, document: true }
     });
+    createdQfiJobIds.push(job.id);
 
     return { job, payment };
   }
@@ -291,6 +321,8 @@ async function runTests() {
   for (const listener of connectionListeners) {
     listener(socketA);
   }
+
+  try {
 
   // -------------------------------------------------------------------------
   // Test A: Backend crash after PRINTING claim but before Socket.IO emit
@@ -1465,7 +1497,12 @@ async function runTests() {
     report('Test O: Provisioning Authorization, Scoping & Fail-Closed Audit Matrix', false, err.message);
   }
 
-  fs.rmSync(tempJournalDir, { recursive: true, force: true });
+  } finally {
+    await cleanupQfiRecords(createdQfiJobIds, createdQfiPaymentIds).catch((cleanupErr) => {
+      console.error('Warning: QFI cleanup failed:', cleanupErr.message);
+    });
+    fs.rmSync(tempJournalDir, { recursive: true, force: true });
+  }
 
   console.log('\n======================================================================');
   console.log(`TEST RESULTS: ${passed} PASSED | ${failed} FAILED`);
