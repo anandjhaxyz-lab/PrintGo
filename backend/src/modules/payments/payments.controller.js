@@ -5,6 +5,7 @@ const queueService = require('../../services/queueService');
 const cashfreeGateway = require('../../services/cashfreeGateway.adapter');
 const { issueCreditNoteForInvoice } = require('../../services/invoice.service');
 const { redactSensitiveData } = require('../../config/cashfree.config');
+const { emitJobStatusChangedIfNotGlobal } = require('../../utils/jobSocketEvents');
 const {
   isDemoPaymentPermitted,
   verifyDemoAccessCode,
@@ -485,17 +486,7 @@ const refundOrder = async (req, res, next) => {
     });
 
     const io = req.app.get('io');
-    if (io) {
-      if (updatedJob.machineId) {
-        io.to(`machine_${updatedJob.machineId}`).emit('job_status_changed', updatedJob);
-      }
-      if (updatedJob.machine?.companyId) {
-        io.to(`company_${updatedJob.machine.companyId}`).emit('job_status_changed', updatedJob);
-      }
-      io.to('superadmins').emit('job_status_changed', updatedJob);
-      io.to('admins').emit('job_status_changed', updatedJob);
-      io.to(`job_${updatedJob.shortId}`).emit('job_status_changed', updatedJob);
-    }
+    emitJobStatusChangedIfNotGlobal(io, updatedJob);
 
     res.json({ success: true, job: updatedJob, refund: updatedJob.refund });
   } catch (error) {
@@ -659,11 +650,7 @@ const demoPayment = async (req, res, next) => {
         io.to(req.session.sessionId).emit('kiosk_payment_success', { jobId: job.shortId });
       }
       io.to(`job_${job.shortId}`).emit('kiosk_payment_success', { jobId: job.shortId });
-      if (updatedJob.machine?.companyId) {
-        io.to(`company_${updatedJob.machine.companyId}`).emit('job_status_changed', updatedJob);
-      }
-      io.to('superadmins').emit('job_status_changed', updatedJob);
-      io.to('admins').emit('job_status_changed', updatedJob);
+      emitJobStatusChangedIfNotGlobal(io, updatedJob);
     }
 
     // Call the approved physical printing dispatch function (reusing Cashfree queue path)

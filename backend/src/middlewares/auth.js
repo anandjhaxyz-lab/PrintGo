@@ -53,8 +53,12 @@ const protectMachine = async (req, res, next) => {
     if (!machine) {
       return next(new AppError('Authentication error: Invalid machine key', 401));
     }
+    // INACTIVE machines remain allowed for initial heartbeat/discovery; SUSPENDED is the hard-block Machine status.
     if (machine.status === 'SUSPENDED') {
       return next(new AppError('Authentication error: Machine is suspended', 401));
+    }
+    if (['REVOKED', 'REPLACED'].includes(machine.installationKeyStatus)) {
+      return next(new AppError(`Authentication error: Machine key has been ${machine.installationKeyStatus.toLowerCase()}`, 401));
     }
 
     req.machine = machine;

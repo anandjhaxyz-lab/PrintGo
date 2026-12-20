@@ -1,4 +1,5 @@
 const jobsService = require('./jobs.service');
+const { emitJobStatusChangedIfNotGlobal } = require('../../utils/jobSocketEvents');
 
 const getAllJobs = async (req, res, next) => {
   try {
@@ -123,7 +124,16 @@ const createCashfreeTestJob = async (req, res, next) => {
 };
 const updateJobStatus = async (req, res, next) => {
   try {
-    const { status, reason, evidence, physicalConfirmation, physicalVerificationConfirmed, spoolerEmptyOnly } = req.body;
+    const {
+      status,
+      reason,
+      evidence,
+      physicalConfirmation,
+      physicalVerificationConfirmed,
+      spoolerEmptyOnly,
+      pagesPrinted,
+      pagesPrintedUnknown
+    } = req.body;
     const { id } = req.params;
     
     const job = await jobsService.updateJobStatus(id, status, req.user, {
@@ -131,9 +141,11 @@ const updateJobStatus = async (req, res, next) => {
       physicalConfirmation: physicalConfirmation ?? physicalVerificationConfirmed,
       physicalVerificationConfirmed,
       spoolerEmptyOnly,
+      pagesPrinted,
+      pagesPrintedUnknown,
       ipAddress: req.ip
     });
-    req.app.get('io')?.emit('job_status_changed', job);
+    emitJobStatusChangedIfNotGlobal(req.app.get('io'), job);
     res.json({ success: true, job });
   } catch (error) {
     next(error);
@@ -142,7 +154,16 @@ const updateJobStatus = async (req, res, next) => {
 
 const resolveAmbiguity = async (req, res, next) => {
   try {
-    const { outcome, reason, evidence, physicalConfirmation, physicalVerificationConfirmed, spoolerEmptyOnly } = req.body;
+    const {
+      outcome,
+      reason,
+      evidence,
+      physicalConfirmation,
+      physicalVerificationConfirmed,
+      spoolerEmptyOnly,
+      pagesPrinted,
+      pagesPrintedUnknown
+    } = req.body;
     const { id } = req.params;
 
     const job = await jobsService.resolveAmbiguousJob(id, {
@@ -151,10 +172,12 @@ const resolveAmbiguity = async (req, res, next) => {
       physicalConfirmation: physicalConfirmation ?? physicalVerificationConfirmed,
       physicalVerificationConfirmed,
       spoolerEmptyOnly,
+      pagesPrinted,
+      pagesPrintedUnknown,
       ipAddress: req.ip
     }, req.user);
 
-    req.app.get('io')?.emit('job_status_changed', job);
+    emitJobStatusChangedIfNotGlobal(req.app.get('io'), job);
     res.json({ success: true, job });
   } catch (error) {
     next(error);
@@ -163,7 +186,7 @@ const resolveAmbiguity = async (req, res, next) => {
 
 const exportJobsCsv = async (req, res, next) => {
   try {
-    const result = await jobsService.getAllJobs(req.user, { limit: 1000 });
+    const result = await jobsService.getAllJobs(req.user, { limit: 1000, isTest: false });
     const jobs = Array.isArray(result) ? result : result.jobs;
     
     // Build CSV Header

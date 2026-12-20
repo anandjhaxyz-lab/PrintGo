@@ -126,8 +126,13 @@ describe('Socket reconciliation request consumption', () => {
       paymentId: 'payment-pending',
       payment: { status: 'PENDING' }
     };
-    prisma.printJob.findUnique.mockResolvedValue(job);
-    prisma.printJob.update.mockResolvedValue({ ...job, status: 'FAILED' });
+    const tx = {
+      printJob: {
+        findUnique: jest.fn().mockResolvedValue(job),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 })
+      }
+    };
+    prisma.$transaction.mockImplementation(async (callback) => callback(tx));
 
     await handlers.print_spooler_error({
       jobId: job.shortId,
@@ -136,11 +141,18 @@ describe('Socket reconciliation request consumption', () => {
       error: 'DEVICE_NOT_ACTIVE'
     });
 
-    expect(prisma.printJob.update).toHaveBeenCalledWith(expect.objectContaining({
-      where: { shortId: job.shortId },
-      data: { status: 'FAILED' },
-      include: expect.objectContaining({ payment: true })
-    }));
+    expect(tx.printJob.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: job.id,
+        shortId: job.shortId,
+        machineId: job.machineId,
+        status: 'PRINTING'
+      },
+      data: {
+        status: 'FAILED',
+        reservedForRetry: false
+      }
+    });
     expect(paymentsService.refundPayment).not.toHaveBeenCalled();
   });
 
@@ -151,8 +163,13 @@ describe('Socket reconciliation request consumption', () => {
       paymentId: 'payment-success',
       payment: { status: 'SUCCESS' }
     };
-    prisma.printJob.findUnique.mockResolvedValue(job);
-    prisma.printJob.update.mockResolvedValue({ ...job, status: 'FAILED' });
+    const tx = {
+      printJob: {
+        findUnique: jest.fn().mockResolvedValue(job),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 })
+      }
+    };
+    prisma.$transaction.mockImplementation(async (callback) => callback(tx));
 
     await handlers.print_spooler_error({
       jobId: job.shortId,
@@ -206,9 +223,11 @@ describe('Socket reconciliation request consumption', () => {
         id: job.id,
         shortId: job.shortId,
         machineId: socket.machineId,
-        status: 'PRINTING'
+        status: 'PRINTING',
+        legacyAttemptsUnknown: false,
+        printAttempts: { lt: 3 }
       },
-      data: { status: 'WAITING' }
+      data: { status: 'WAITING', reservedForRetry: false }
     });
     expect(queueService.startPrintingProcess).toHaveBeenCalledWith(job.shortId, io);
   });

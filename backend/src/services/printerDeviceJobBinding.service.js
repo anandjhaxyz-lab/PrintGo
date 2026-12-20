@@ -154,7 +154,7 @@ async function authorizePrinterDeviceDispatch({ socket, prisma, request = {} }) 
             where: { shortId: existingLease.jobShortId },
             select: { status: true }
           });
-          if (prevJob && !['COMPLETED', 'FAILED', 'CANCELLED'].includes(prevJob.status)) {
+          if (prevJob && !['COMPLETED', 'FAILED', 'CANCELLED', 'CANCELLED_AFTER_PARTIAL_PRINT'].includes(prevJob.status)) {
             return {
               allowed: false,
               code: 'DEVICE_UNRESOLVED_DISPATCH_LEASE',

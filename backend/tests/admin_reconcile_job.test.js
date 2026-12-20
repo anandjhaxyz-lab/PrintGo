@@ -34,8 +34,14 @@ jest.mock('../src/modules/jobs/jobs.service', () => mockJobsService);
 
 const adminRoutes = require('../src/modules/admin/admin.routes');
 
+const mockIo = {
+  emit: jest.fn(),
+  to: jest.fn(() => ({ emit: jest.fn() }))
+};
+
 const app = express();
 app.use(express.json());
+app.set('io', mockIo);
 app.use('/api/admin', adminRoutes);
 
 describe('Admin Reconcile Job Security, Validation & Multi-Tenancy (Findings 2 & 3)', () => {
@@ -411,6 +417,78 @@ describe('Admin Reconcile Job Security, Validation & Multi-Tenancy (Findings 2 &
       expect(res.status).toBe(404);
       expect(res.body.success).toBe(false);
       expect(res.body.error).toMatch(/job not found/i);
+    });
+  });
+
+  // =========================================================================
+  // Finding 4: Socket.IO Global Broadcast & Sensitive Field Leakage Prevention
+  // =========================================================================
+  describe('Finding 4 — No Unscoped Global Socket.IO Broadcast on Reconcile', () => {
+    const rawJobWithAllSecretsCompanyB = {
+      ...sensitiveJobCompanyB,
+      payment: {
+        id: 'pay-secret-200',
+        gatewayOrderId: 'order_secret_200',
+        amount: 50,
+        status: 'SUCCESS'
+      },
+      invoice: {
+        id: 'inv-secret-200',
+        invoiceNumber: 'INV-SECRET-200',
+        totalAmount: 50
+      }
+    };
+
+    test('8. Reconcile NEVER emits raw updatedJob globally via app io (prevents encryptedKey/iv/payment/invoice leak)', async () => {
+      mockCurrentUser = superadmin;
+      mockPrisma.printJob.findUnique.mockResolvedValueOnce(rawJobWithAllSecretsCompanyB);
+      mockJobsService.resolveAmbiguousJob.mockResolvedValueOnce({
+        ...rawJobWithAllSecretsCompanyB,
+        status: 'COMPLETED'
+      });
+
+      const res = await request(app)
+        .post('/api/admin/reconcile-job')
+        .send({
+          shortId: 'PJ-200',
+          outcome: 'COMPLETED',
+          physicalConfirmation: true,
+          reason: 'Verified physical output cleanly'
+        });
+
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(mockIo.emit).not.toHaveBeenCalled();
+      expect(mockIo.to).not.toHaveBeenCalled();
+
+      const serializedBody = JSON.stringify(res.body);
+      expect(res.body.job.encryptedKey).toBeUndefined();
+      expect(res.body.job.iv).toBeUndefined();
+      expect(res.body.job.payment).toBeUndefined();
+      expect(res.body.job.invoice).toBeUndefined();
+      expect(serializedBody).not.toContain('CRITICAL_SECRET_ENCRYPTION_KEY');
+      expect(serializedBody).not.toContain('CRITICAL_SECRET_IV');
+      expect(serializedBody).not.toContain('order_secret_200');
+      expect(serializedBody).not.toContain('INV-SECRET-200');
+    });
+
+    test('9. Cross-tenant reconcile attempt is rejected with 403 and emits zero Socket.IO events', async () => {
+      mockCurrentUser = franchiseeCompanyA;
+      mockPrisma.printJob.findUnique.mockResolvedValueOnce(rawJobWithAllSecretsCompanyB);
+
+      const res = await request(app)
+        .post('/api/admin/reconcile-job')
+        .send({
+          shortId: 'PJ-200',
+          outcome: 'FAILED',
+          reason: 'Cross-company probe must fail closed'
+        });
+
+      expect(res.status).toBe(403);
+      expect(res.body.success).toBe(false);
+      expect(mockJobsService.resolveAmbiguousJob).not.toHaveBeenCalled();
+      expect(mockIo.emit).not.toHaveBeenCalled();
+      expect(mockIo.to).not.toHaveBeenCalled();
     });
   });
 });

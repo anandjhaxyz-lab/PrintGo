@@ -11,7 +11,7 @@ function encodePowerShellValue(value) {
 
 function buildPrinterStatusCommand(printerName) {
   const encodedName = encodePowerShellValue(printerName);
-  return `$ErrorActionPreference = 'Stop'; $printerName = [System.Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('${encodedName}')); $printer = Get-CimInstance -ClassName Win32_Printer -ErrorAction Stop | Where-Object { $_.Name -eq $printerName } | Select-Object -First 1 PrinterStatus, ExtendedPrinterStatus, DetectedErrorState, ExtendedDetectedErrorState, WorkOffline, PortName; if ($null -ne $printer) { $printer | ConvertTo-Json -Compress }`;
+  return `$ErrorActionPreference = 'Stop'; $printerName = [System.Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('${encodedName}')); $escapedName = $printerName.Replace('\\', '\\\\').Replace("'", "''"); $filter = "Name = '$escapedName'"; $printer = Get-CimInstance -ClassName Win32_Printer -Filter $filter -ErrorAction Stop | Select-Object -First 1 PrinterStatus, ExtendedPrinterStatus, DetectedErrorState, ExtendedDetectedErrorState, WorkOffline, PortName; if ($null -ne $printer) { $printer | ConvertTo-Json -Compress }`;
 }
 
 function sanitizeDiagnosticText(value, maxLength = 400) {
@@ -95,8 +95,13 @@ class SpoolerMonitor {
     this.isCheckingStatus = false;
     this.disposed = false;
     this.statusCheckGeneration = 0;
+    this.activePollingJobIds = new Set();
     this.portName = 'Unknown';
     this.connectionType = 'Unknown';
+  }
+
+  isPollingJob(jobId) {
+    return Boolean(jobId && this.activePollingJobIds.has(jobId));
   }
 
   dispose() {
@@ -139,7 +144,7 @@ class SpoolerMonitor {
     const errorMessage = readiness.message || (isError
       ? (readiness.reason || 'Printer Status Not Verified')
       : '');
-    this.emitStatus(socket, isError, errorMessage, connectionType);
+    this.emitStatus(socket, isError, errorMessage, connectionType, readiness.isWarning);
   }
 
   checkPrinterStatus(socket) {
@@ -158,7 +163,7 @@ class SpoolerMonitor {
         'Bypass',
         '-Command',
         buildPrinterStatusCommand(this.printerName)
-      ], { timeout: 30000, maxBuffer: 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
+      ], { timeout: 10000, maxBuffer: 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
         if (!isCurrent()) return;
         this.isCheckingStatus = false;
         if (error) {
@@ -230,7 +235,7 @@ class SpoolerMonitor {
           errorMessage = 'Paper Jam';
         }
 
-        this.emitStatus(socket, isError, errorMessage, connectionType);
+        this.emitStatus(socket, isError, errorMessage, connectionType, readiness.isWarning);
       });
     } else {
       // Linux CUPS
@@ -280,7 +285,7 @@ class SpoolerMonitor {
     }
   }
 
-  emitStatus(socket, isError, errorMessage, connectionType = this.connectionType || 'Unknown') {
+  emitStatus(socket, isError, errorMessage, connectionType = this.connectionType || 'Unknown', isWarning = false) {
     if (this.disposed) return;
     const totalMem = os.totalmem();
     const freeMem = os.freemem();
@@ -288,11 +293,15 @@ class SpoolerMonitor {
     const uptime = os.uptime();
     // The backend accepts at most 128 characters for errorMessage. Bound and sanitize
     // Windows/PowerShell diagnostics before emitting device telemetry.
-    const safeErrorMessage = sanitizeDiagnosticText(errorMessage, 128) || '';
+    const safeDiagnosticMessage = sanitizeDiagnosticText(errorMessage, 128) || '';
+    const safeErrorMessage = isWarning && !isError ? '' : safeDiagnosticMessage;
+    const safeWarningMessage = isWarning && !isError ? safeDiagnosticMessage : '';
 
     socket.emit('printer_status_update', {
       isError,
-      errorMessage: safeErrorMessage,
+      isWarning: Boolean(isWarning) && !isError,
+      warningMessage: safeWarningMessage,
+      errorMessage: safeErrorMessage || '',
       printerName: this.printerName,
       ...(this.printerDeviceId ? { printerDeviceId: this.printerDeviceId } : {}),
       connectionType,
@@ -316,54 +325,215 @@ class SpoolerMonitor {
         }
       : {};
 
+    const recordAmbiguitySafely = (reason, seenInQueue) => {
+      if (!this.journal || typeof this.journal.recordAmbiguous !== 'function') {
+        return;
+      }
+      try {
+        const result = this.journal.recordAmbiguous(jobId, { reason, wasSeenInQueue: seenInQueue, ...eventBinding });
+        if (result && typeof result.then === 'function') {
+          Promise.resolve(result).catch((journalErr) => {
+            console.error(`Failed to persist ambiguity journal entry for Job ${jobId}:`, journalErr && journalErr.message ? journalErr.message : journalErr);
+          });
+        }
+      } catch (journalErr) {
+        console.error(`Failed to persist ambiguity journal entry for Job ${jobId}:`, journalErr && journalErr.message ? journalErr.message : journalErr);
+      }
+    };
+
+    const cleanupTempFileSafely = () => {
+      try {
+        if (fs.existsSync(localFilePath)) fs.unlinkSync(localFilePath);
+      } catch (unlinkErr) {
+        console.warn(`Could not delete temp print file for Job ${jobId}:`, unlinkErr.message);
+      }
+    };
+
+    let finalized = false;
+    let settlingCompletion = false;
+    let isVerifyingCompletion = false;
+    let isPollingExecution = false;
+    let wasSeenInQueue = false;
+    let pollSpooler = null;
+
+    const finalizeAmbiguous = (reason, seenInQueue, extraPayload = {}) => {
+      if (finalized || settlingCompletion) return false;
+      finalized = true;
+      settlingCompletion = false;
+      isPollingExecution = false;
+      isVerifyingCompletion = false;
+      if (pollSpooler) clearInterval(pollSpooler);
+      this.activePollingJobIds.delete(jobId);
+
+      recordAmbiguitySafely(reason, seenInQueue);
+      socket.emit('print_physical_ambiguous', {
+        jobId,
+        reason,
+        wasSeenInQueue: seenInQueue,
+        ...extraPayload,
+        ...eventBinding
+      });
+      cleanupTempFileSafely();
+      return true;
+    };
+
+    const completeSuccess = (socketDetails, onMatched) => {
+      if (finalized) return false;
+      finalized = true;
+      settlingCompletion = false;
+      isPollingExecution = false;
+      isVerifyingCompletion = false;
+      if (pollSpooler) clearInterval(pollSpooler);
+      this.activePollingJobIds.delete(jobId);
+
+      socket.emit('print_physical_success', { jobId, ...socketDetails, ...eventBinding });
+      cleanupTempFileSafely();
+      if (typeof onMatched === 'function') onMatched();
+      return true;
+    };
+
+    const finalizeSuccess = (journalDetails = {}, socketDetails = {}, onMatched = null) => {
+      if (finalized || settlingCompletion) return false;
+
+      if (!this.journal || typeof this.journal.recordCompleted !== 'function') {
+        return completeSuccess(socketDetails, onMatched);
+      }
+
+      if (pollSpooler) clearInterval(pollSpooler);
+      settlingCompletion = true;
+      isPollingExecution = false;
+      isVerifyingCompletion = false;
+
+      const handleCompletionPersistenceFailure = (journalErr) => {
+        const errMessage = journalErr && journalErr.message ? journalErr.message : String(journalErr || 'Unknown journal persistence error');
+        console.error(`Failed to persist completion journal entry for Job ${jobId}:`, errMessage);
+        settlingCompletion = false;
+        const seen = socketDetails.wasSeenInQueue !== undefined ? Boolean(socketDetails.wasSeenInQueue) : Boolean(wasSeenInQueue);
+        finalizeAmbiguous(
+          `Durable completion evidence could not be persisted in local journal: ${errMessage}`,
+          seen
+        );
+        return false;
+      };
+
+      try {
+        const result = this.journal.recordCompleted(jobId, { ...journalDetails, ...eventBinding });
+        if (result && typeof result.then === 'function') {
+          Promise.resolve(result).then(
+            () => {
+              completeSuccess(socketDetails, onMatched);
+            },
+            (journalErr) => {
+              handleCompletionPersistenceFailure(journalErr);
+            }
+          );
+          return null;
+        }
+        return completeSuccess(socketDetails, onMatched);
+      } catch (journalErr) {
+        return handleCompletionPersistenceFailure(journalErr);
+      }
+    };
+
     if (!this.printerName || this.printerName === 'SimulationMode') {
       console.log(`⚠️  SIMULATION MODE: Bypassing physical print for job ${jobId}`);
+      this.activePollingJobIds.add(jobId);
       socket.emit('print_spooler_success', { jobId, ...eventBinding });
       setTimeout(() => {
-        if (this.journal) this.journal.recordCompleted(jobId, { mode: 'simulation', ...eventBinding });
-        socket.emit('print_physical_success', { jobId, mode: 'simulation', ...eventBinding });
-        if (fs.existsSync(localFilePath)) fs.unlinkSync(localFilePath);
+        finalizeSuccess({ mode: 'simulation' }, { mode: 'simulation' });
       }, 3000);
       return null;
     }
 
     console.log(`👀 Monitoring spooler queue for Job ${jobId}...`);
+    this.activePollingJobIds.add(jobId);
     const dispatchStartedAt = options.dispatchStartedAt ? new Date(options.dispatchStartedAt) : new Date();
     const monitoringStartedAt = new Date();
     let checkAttempts = 0;
-    let wasSeenInQueue = false;
     let spoolerJobId = null;
-    let isPollingExecution = false;
     const maxAttempts = Number.isInteger(options.maxAttempts) && options.maxAttempts > 0 ? options.maxAttempts : 450; // 15 minutes at 2-second polling intervals
-    
-    const pollSpooler = setInterval(() => {
-      // Guard against overlapping PowerShell processes
-      if (isPollingExecution) return;
-      
+
+    const verifyWindowsEvent307 = (onMatched, onNotMatched) => {
+      if (finalized || settlingCompletion || isVerifyingCompletion) return;
+      isPollingExecution = true;
+      isVerifyingCompletion = true;
+      const expectedDocumentName = path.basename(localFilePath);
+      const eventQueryStart = new Date(monitoringStartedAt.getTime() - 5000);
+
+      const handleNotMatched = (reason) => {
+        isPollingExecution = false;
+        isVerifyingCompletion = false;
+        if (finalized || settlingCompletion) return;
+        if (typeof onNotMatched === 'function') onNotMatched(reason);
+      };
+
+      try {
+        execWindowsCommand(
+          this.execFile,
+          'powershell.exe',
+          ['-NoProfile', '-NonInteractive', '-Command', buildPrintCompletionEventQueryCommand(eventQueryStart)],
+          { timeout: 10000, maxBuffer: 1024 * 1024, windowsHide: true },
+          (eventError, eventStdout) => {
+            if (finalized || settlingCompletion) {
+              isPollingExecution = false;
+              isVerifyingCompletion = false;
+              return;
+            }
+            if (eventError) {
+              handleNotMatched('Spooler timeout; PrintService completion evidence unavailable');
+              return;
+            }
+            let events = [];
+            try {
+              const raw = (eventStdout || '').trim();
+              events = raw ? JSON.parse(raw) : [];
+            } catch (_) {
+              handleNotMatched('Spooler timeout; PrintService completion evidence malformed');
+              return;
+            }
+            if (!hasMatchingPrintCompletionEvent(events, this.printerName, expectedDocumentName, spoolerJobId)) {
+              handleNotMatched('Spooler timeout; no correlated PrintService completion evidence');
+              return;
+            }
+            finalizeSuccess(
+              {
+                ...(wasSeenInQueue ? { wasSeenInQueue: true } : {}),
+                completionEvidence: 'windows_printservice_event_307',
+                documentName: expectedDocumentName,
+                printerName: this.printerName,
+                spoolerJobId
+              },
+              {
+                ...(wasSeenInQueue ? { wasSeenInQueue: true } : {}),
+                completionEvidence: 'windows_printservice_event_307',
+                spoolerJobId
+              },
+              onMatched
+            );
+          }
+        );
+      } catch (_) {
+        handleNotMatched('Spooler timeout; PrintService completion check could not start');
+      }
+    };
+
+    pollSpooler = setInterval(() => {
+      // Guard against overlapping PowerShell processes or post-settlement ticks
+      if (finalized || settlingCompletion || isPollingExecution || isVerifyingCompletion) return;
+
       checkAttempts++;
       if (checkAttempts > maxAttempts) {
         clearInterval(pollSpooler);
         console.error('Spooler monitoring timed out for Job ' + jobId + '.');
-        const emitAmbiguous = (reason) => {
-          socket.emit('print_physical_ambiguous', { jobId, reason, wasSeenInQueue, ...eventBinding });
-          if (fs.existsSync(localFilePath)) fs.unlinkSync(localFilePath);
-        };
-        // Event 307 is accepted only when exact document basename and printer queue match.
+        // Keep jobId inside activePollingJobIds until Event 307 verification
+        // resolves or emits AMBIGUOUS so concurrent reconnects defer safely.
         if (this.isWin) {
-          const expectedDocumentName = path.basename(localFilePath);
-          const eventQueryStart = new Date(monitoringStartedAt.getTime() - 5000);
-          execWindowsCommand(this.execFile, 'powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', buildPrintCompletionEventQueryCommand(eventQueryStart)], { timeout: 10000, maxBuffer: 1024 * 1024, windowsHide: true }, (eventError, eventStdout) => {
-            if (eventError) return emitAmbiguous('Spooler timeout; PrintService completion evidence unavailable');
-            let events = [];
-            try { const raw = (eventStdout || '').trim(); events = raw ? JSON.parse(raw) : []; }
-            catch (_) { return emitAmbiguous('Spooler timeout; PrintService completion evidence malformed'); }
-            if (!hasMatchingPrintCompletionEvent(events, this.printerName, expectedDocumentName, spoolerJobId)) return emitAmbiguous('Spooler timeout; no correlated PrintService completion evidence');
-            if (this.journal) this.journal.recordCompleted(jobId, { completionEvidence: 'windows_printservice_event_307', documentName: expectedDocumentName, printerName: this.printerName, spoolerJobId, ...eventBinding });
-            socket.emit('print_physical_success', { jobId, completionEvidence: 'windows_printservice_event_307', spoolerJobId, ...eventBinding });
-            if (fs.existsSync(localFilePath)) fs.unlinkSync(localFilePath);
-          });
+          verifyWindowsEvent307(null, (reason) => finalizeAmbiguous(reason, wasSeenInQueue));
         } else {
-          emitAmbiguous(wasSeenInQueue ? 'Spooler Monitoring Timeout while in queue' : 'Job was never observed in queue within timeout window');
+          finalizeAmbiguous(
+            wasSeenInQueue ? 'Spooler Monitoring Timeout while in queue' : 'Job was never observed in queue within timeout window',
+            wasSeenInQueue
+          );
         }
         return;
       }
@@ -377,40 +547,16 @@ class SpoolerMonitor {
           buildPrintJobQueryCommand(this.printerName)
         ], { timeout: 6000 }, (error, stdout) => {
           isPollingExecution = false;
-          if (error) {
+          if (finalized || settlingCompletion || error) {
             // Log warning but do not abort polling
-            return; 
+            return;
           }
 
           if (!stdout || stdout.trim() === '') {
             // Queue is currently empty!
             // CRITICAL SAFETY RULE: Never mark COMPLETED solely because the spooler queue is empty!
             if (wasSeenInQueue) {
-              // Windows queue removal alone is not proof of printing. Require Event 307,
-              // correlated by spooler JobId when available or exact document name otherwise.
-              if (this.isWin) {
-                isPollingExecution = true;
-                const eventQueryStart = new Date(monitoringStartedAt.getTime() - 5000);
-                execWindowsCommand(this.execFile, 'powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', buildPrintCompletionEventQueryCommand(eventQueryStart)], { timeout: 10000, maxBuffer: 1024 * 1024, windowsHide: true }, (eventError, eventStdout) => {
-                  isPollingExecution = false;
-                  if (eventError) return;
-                  let events = [];
-                  try { const raw = (eventStdout || '').trim(); events = raw ? JSON.parse(raw) : []; }
-                  catch (_) { return; }
-                  if (!hasMatchingPrintCompletionEvent(events, this.printerName, path.basename(localFilePath), spoolerJobId)) return;
-                  clearInterval(pollSpooler);
-                  if (this.journal) this.journal.recordCompleted(jobId, { wasSeenInQueue: true, spoolerJobId, completionEvidence: 'windows_printservice_event_307', ...eventBinding });
-                  socket.emit('print_physical_success', { jobId, wasSeenInQueue: true, spoolerJobId, completionEvidence: 'windows_printservice_event_307', ...eventBinding });
-                  if (fs.existsSync(localFilePath)) fs.unlinkSync(localFilePath);
-                });
-                return;
-              }
-              // Verified transition: It was in queue, and now is safely cleared
-              clearInterval(pollSpooler);
-              console.log(`✅ Job ${jobId} physically completed (verified in spooler and cleared)!`);
-              if (this.journal) this.journal.recordCompleted(jobId, { wasSeenInQueue: true, ...eventBinding });
-              socket.emit('print_physical_success', { jobId, wasSeenInQueue: true, ...eventBinding });
-              if (fs.existsSync(localFilePath)) fs.unlinkSync(localFilePath);
+              verifyWindowsEvent307(null, () => {});
             }
             // A job never observed in the queue has no positive completion evidence.
             // Keep polling; the bounded timeout below will report AMBIGUOUS, never SUCCESS.
@@ -430,15 +576,15 @@ class SpoolerMonitor {
             // Drivers may rename the document to a generic label. Bind only when
             // exactly one queue item was submitted in this job dispatch window.
             const ourJob = exactJob || (recentJobs.length === 1 ? recentJobs[0] : null);
-            
+
             if (ourJob) {
               wasSeenInQueue = true;
               if (ourJob.Id !== undefined && ourJob.Id !== null) spoolerJobId = String(ourJob.Id);
               const status = ourJob.JobStatus || '';
               if (status.includes('Error') || status.includes('PaperOut') || status.includes('PaperJam') || status.includes('Blocked')) {
-                clearInterval(pollSpooler);
-                console.error(`❌ Physical Print Error for Job ${jobId}: ${status}`);
-                socket.emit('print_physical_error', { jobId, error: status, ...eventBinding });
+                const jamReason = `Physical printer reported spooler error status "${status}" while job was active in queue; partial output possible, operator physical verification required.`;
+                console.error(`⚠️ Ambiguous/Partial Physical Print Warning for Job ${jobId}: ${status}`);
+                finalizeAmbiguous(jamReason, true, { error: status });
                 execWindowsCommand(this.execFile, 'powershell.exe', [
                   '-NoProfile',
                   '-NonInteractive',
@@ -449,15 +595,11 @@ class SpoolerMonitor {
                     console.warn('[SPOOLER] Could not remove failed print job from queue: ' + removeError.code);
                   }
                 }, { label: 'spooler-job-remove' });
-                if (fs.existsSync(localFilePath)) fs.unlinkSync(localFilePath);
               }
             } else if (wasSeenInQueue) {
-              // Was seen in queue on previous check, now gone -> completed!
-              clearInterval(pollSpooler);
-              console.log(`✅ Job ${jobId} physically completed (cleared from spooler)!`);
-              if (this.journal) this.journal.recordCompleted(jobId, { wasSeenInQueue: true, ...eventBinding });
-              socket.emit('print_physical_success', { jobId, wasSeenInQueue: true, ...eventBinding });
-              if (fs.existsSync(localFilePath)) fs.unlinkSync(localFilePath);
+              // On Windows, clearing from a non-empty queue (other jobs present)
+              // STILL requires positive PrintService Event 307 verification.
+              verifyWindowsEvent307(null, () => {});
             }
           } catch (e) {
             // JSON parse error, ignore and continue
@@ -468,17 +610,14 @@ class SpoolerMonitor {
         isPollingExecution = true;
         this.execFile('lpstat', ['-o', this.printerName], { timeout: 5000 }, (error, stdout) => {
           isPollingExecution = false;
-          if (error) return;
+          if (finalized || settlingCompletion || error) return;
           const output = stdout || '';
-          
+
           if (output.includes(jobId)) {
             wasSeenInQueue = true;
           } else if (wasSeenInQueue) {
-             clearInterval(pollSpooler);
-             console.log(`✅ Job ${jobId} physically completed (cleared from spooler)!`);
-             if (this.journal) this.journal.recordCompleted(jobId, { wasSeenInQueue: true, ...eventBinding });
-             socket.emit('print_physical_success', { jobId, wasSeenInQueue: true, ...eventBinding });
-             if (fs.existsSync(localFilePath)) fs.unlinkSync(localFilePath);
+            console.log(`✅ Job ${jobId} physically completed (cleared from spooler)!`);
+            finalizeSuccess({ wasSeenInQueue: true }, { wasSeenInQueue: true });
           }
           // If CUPS never exposed this job, an empty queue is not completion proof.
           // Leave the bounded timeout to report AMBIGUOUS rather than guessing SUCCESS.

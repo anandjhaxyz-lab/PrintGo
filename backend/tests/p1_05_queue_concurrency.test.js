@@ -29,7 +29,8 @@ jest.mock('../src/utils/prisma', () => ({
     updateMany: (...args) => mockUpdateMany(...args),
     findUnique: (...args) => mockFindUnique(...args),
     update: (...args) => mockUpdate(...args)
-  }
+  },
+  activityLog: { findMany: jest.fn().mockResolvedValue([]) }
 }));
 
 // Capture the durable-queue contract before loading queueService.
@@ -61,7 +62,11 @@ describe('P1-05: Queue Dispatch & Concurrency Safety', () => {
     };
 
     mockQueue = {
-      add: jest.fn().mockResolvedValue({ id: 'mock-bullmq-job-1' })
+      getJob: jest.fn().mockResolvedValue(null),
+      add: jest.fn().mockResolvedValue({
+        id: 'mock-bullmq-job-1',
+        getState: jest.fn().mockResolvedValue('waiting')
+      })
     };
 
     // Inject mock queue and enable Redis mode
@@ -82,7 +87,7 @@ describe('P1-05: Queue Dispatch & Concurrency Safety', () => {
     expect(mockQueue.add).toHaveBeenCalledTimes(1);
     expect(mockQueue.add).toHaveBeenCalledWith(
       'printJob',
-      { shortId },
+      { shortId, isAuthorizedRetry: false },
       expect.objectContaining({
         jobId: `print_${shortId}`,
         attempts: 1,
@@ -92,7 +97,7 @@ describe('P1-05: Queue Dispatch & Concurrency Safety', () => {
     );
 
     // startPrintingProcess enqueues durably and does not expose a BullMQ job object
-    expect(result).toBeUndefined(); // enqueue acknowledgement is intentionally not exposed as a job object
+    expect(result).toMatchObject({ success: true, queued: true });
     expect(mockUpdateMany).not.toHaveBeenCalled();
     expect(emittedEvents).toHaveLength(0);
   });
@@ -103,12 +108,12 @@ describe('P1-05: Queue Dispatch & Concurrency Safety', () => {
     // Simulate slow enqueue taking 2600ms
     mockQueue.add.mockImplementation(async () => {
       await new Promise((resolve) => setTimeout(resolve, 50)); // Scaled for test speed
-      return { id: `bull_${shortId}` };
+      return { id: 'bull-delayed-test', getState: jest.fn().mockResolvedValue('waiting') };
     });
 
     const result = await queueService.startPrintingProcess(shortId, mockIo);
 
-    expect(result).toBeUndefined(); // enqueue acknowledgement is intentionally not exposed as a job object
+    expect(result).toMatchObject({ success: true, queued: true });
     // Crucial: No direct processJob call was triggered
     expect(mockUpdateMany).not.toHaveBeenCalled();
     expect(emittedEvents).toHaveLength(0);
@@ -148,7 +153,7 @@ describe('P1-05: Queue Dispatch & Concurrency Safety', () => {
       shortId,
       status: 'WAITING',
       machineId: 'machine_eps_01',
-      cost: 10.0,
+      cost: 0,
       pagesToPrint: 2,
       color: 'bw',
       duplex: 'single',
@@ -189,13 +194,13 @@ describe('P1-05: Queue Dispatch & Concurrency Safety', () => {
     // Exactly one call claimed the job
     expect(mockUpdateMany).toHaveBeenCalledTimes(2);
     expect(res1).not.toBeNull();
-    expect(res2).toBeUndefined(); // processJob reports via side effects and has no return value
+    expect(res2).toMatchObject({ success: false, code: 'DISPATCH_CLAIM_FAILED' });
 
     // Exactly one physical_print_job socket event emitted to machine room
-    expect(emittedEvents).toHaveLength(1);
-    expect(emittedEvents[0].room).toBe('machine_machine_eps_01');
-    expect(emittedEvents[0].event).toBe('physical_print_job');
-    expect(emittedEvents[0].data.jobId).toBe(shortId);
+    const physicalEvents = emittedEvents.filter((event) => event.event === 'physical_print_job');
+    expect(physicalEvents).toHaveLength(1);
+    expect(physicalEvents[0].room).toBe('machine_machine_eps_01');
+    expect(physicalEvents[0].data.jobId).toBe(shortId);
   });
 
   test('6. Duplicate BullMQ job delivery refuses second dispatch when status is no longer WAITING', async () => {
@@ -206,7 +211,7 @@ describe('P1-05: Queue Dispatch & Concurrency Safety', () => {
       shortId,
       status: 'WAITING',
       machineId: 'machine_eps_01',
-      cost: 5.0,
+      cost: 0,
       pagesToPrint: 1,
       color: 'bw',
       duplex: 'single',
@@ -227,17 +232,17 @@ describe('P1-05: Queue Dispatch & Concurrency Safety', () => {
 
     const firstRun = await queueService.processJob(shortId);
     expect(firstRun).not.toBeNull();
-    expect(emittedEvents).toHaveLength(1);
+    expect(emittedEvents.filter((event) => event.event === 'physical_print_job')).toHaveLength(1);
 
     // Delivery 2: Redis at-least-once duplicate delivery arrives
     mockUpdateMany.mockResolvedValueOnce({ count: 0 });
-    mockFindUnique.mockResolvedValueOnce({ id: 'job-uuid-6', status: 'PRINTING' });
+    mockFindUnique.mockResolvedValueOnce({ id: 'job-uuid-6', status: 'PRINTING', cost: 0 });
 
     const secondRun = await queueService.processJob(shortId);
-    expect(secondRun).toBeUndefined(); // duplicate is refused before any dispatch
+    expect(secondRun).toMatchObject({ success: false, code: 'INVALID_TRANSITION' });
 
     // Still exactly 1 physical dispatch
-    expect(emittedEvents).toHaveLength(1);
+    expect(emittedEvents.filter((event) => event.event === 'physical_print_job')).toHaveLength(1);
   });
 
   test('7. Already-claimed job (COMPLETED or FAILED) refuses dispatch', async () => {
@@ -245,11 +250,11 @@ describe('P1-05: Queue Dispatch & Concurrency Safety', () => {
 
     // DB updateMany finds 0 rows because status != WAITING
     mockUpdateMany.mockResolvedValueOnce({ count: 0 });
-    mockFindUnique.mockResolvedValueOnce({ id: 'job-uuid-7', status: 'COMPLETED' });
+    mockFindUnique.mockResolvedValueOnce({ id: 'job-uuid-7', status: 'COMPLETED', cost: 0 });
 
     const result = await queueService.processJob(shortId);
 
-    expect(result).toBeUndefined(); // processJob has no return-value contract
+    expect(result).toMatchObject({ success: false, code: 'INVALID_TRANSITION' });
     expect(mockUpdateMany).not.toHaveBeenCalled(); // terminal state is rejected before atomic claim
     expect(emittedEvents).toHaveLength(0);
   });
@@ -262,7 +267,7 @@ describe('P1-05: Queue Dispatch & Concurrency Safety', () => {
       shortId,
       status: 'WAITING',
       machineId: 'machine_eps_01',
-      cost: 15.0,
+      cost: 0,
       pagesToPrint: 3,
       color: 'color',
       duplex: 'double',
@@ -295,8 +300,9 @@ describe('P1-05: Queue Dispatch & Concurrency Safety', () => {
     expect(workerResult).not.toBeNull();
 
     // Step C: Exactly 1 physical dispatch occurred across the whole sequence
-    expect(emittedEvents).toHaveLength(1);
-    expect(emittedEvents[0].data.jobId).toBe(shortId);
+    const physicalEvents = emittedEvents.filter((event) => event.event === 'physical_print_job');
+    expect(physicalEvents).toHaveLength(1);
+    expect(physicalEvents[0].data.jobId).toBe(shortId);
   });
 
   test('9. Durable-required mode refuses in-memory dispatch when the queue is unavailable', async () => {
@@ -312,7 +318,58 @@ describe('P1-05: Queue Dispatch & Concurrency Safety', () => {
     expect(mockFindUnique).not.toHaveBeenCalled();
     expect(emittedEvents).toHaveLength(0);
   });
-  test('10. Post-claim missing document transitions claimed job to FAILED and skips dispatch', async () => {
+  test('10. Unmarked isTest jobs remain blocked at the worker boundary', async () => {
+    const shortId = 'test_unmarked_10';
+    mockFindUnique.mockResolvedValueOnce({ id: 'job-test-unmarked', shortId, status: 'WAITING', isTest: true,
+      machineId: 'machine_eps_01', printerDeviceId: 'device-1', printerWindowsQueueName: 'EPSON L6460',
+      pricingSnapshot: JSON.stringify({ isTest: true, nonCommercial: true }), document: { filename: 'uploads/test.pdf', originalName: 'test.pdf' } });
+    await queueService.processJob(shortId);
+    expect(mockUpdateMany).not.toHaveBeenCalled(); expect(emittedEvents).toHaveLength(0);
+  });
+
+  test('11. Admin diagnostic job requires exact matching durable audit marker before dispatch', async () => {
+    const previousFlag = process.env.ENABLE_MULTI_PRINTER_DISPATCH;
+    process.env.ENABLE_MULTI_PRINTER_DISPATCH = 'true';
+    try {
+      const shortId = 'test_admin_diag_11';
+    const job = { id: 'job-test-admin-diag', shortId, status: 'WAITING', isTest: true, machineId: 'machine_eps_01',
+      cost: 0, customerId: null, paymentId: null, paymentMode: null, color: 'bw', duplex: 'single', copies: 1, pagesToPrint: 1, paperSize: 'A4',
+      printerDeviceId: 'device-1', printerWindowsQueueName: 'EPSON L6460',
+      printerDevice: { id: 'device-1', machineId: 'machine_eps_01', status: 'ACTIVE', approvedAt: new Date(), windowsPrinterName: 'EPSON L6460' },
+      pricingSnapshot: JSON.stringify({
+        diagnosticType: 'ADMIN_PRINTER_DEVICE_TEST_PRINT', nonCommercial: true, machineId: 'machine_eps_01',
+        printerDeviceId: 'device-1', windowsPrinterName: 'EPSON L6460', idempotencyKey: 'diag-key-123' }),
+      document: { filename: 'uploads/diagnostic.pdf', originalName: 'diagnostic.pdf' } };
+    mockFindUnique.mockResolvedValueOnce(job).mockResolvedValueOnce(job);
+    const prisma = require('../src/utils/prisma');
+    prisma.activityLog.findMany.mockResolvedValueOnce([{ userId: 'superadmin-1', user: { role: 'SUPERADMIN' }, details: JSON.stringify({ shortId,
+      printJobId: job.id, printerDeviceId: job.printerDeviceId, windowsPrinterName: job.printerWindowsQueueName,
+      idempotencyKey: 'diag-key-123', reason: 'Routine printer hardware test' }) }]);
+    mockUpdateMany.mockResolvedValueOnce({ count: 1 }); await queueService.processJob(shortId);
+    expect(prisma.activityLog.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ action: 'ADMIN_TEST_PRINT_CREATED', machineId: job.machineId }) }));
+    expect(emittedEvents.filter((event) => event.event === 'physical_print_job')).toHaveLength(1);
+    } finally {
+      if (previousFlag === undefined) delete process.env.ENABLE_MULTI_PRINTER_DISPATCH;
+      else process.env.ENABLE_MULTI_PRINTER_DISPATCH = previousFlag;
+    }
+  });
+
+  test('12. Admin diagnostic audit mismatch refuses physical dispatch', async () => {
+    const shortId = 'test_admin_diag_bad_12';
+    const job = { id: 'job-test-admin-diag-bad', shortId, status: 'WAITING', isTest: true, machineId: 'machine_eps_01',
+      printerDeviceId: 'device-1', printerWindowsQueueName: 'EPSON L6460', pricingSnapshot: JSON.stringify({
+        diagnosticType: 'ADMIN_PRINTER_DEVICE_TEST_PRINT', nonCommercial: true, machineId: 'machine_eps_01',
+        printerDeviceId: 'device-1', windowsPrinterName: 'EPSON L6460', idempotencyKey: 'diag-key-123' }),
+      document: { filename: 'uploads/diagnostic.pdf', originalName: 'diagnostic.pdf' } };
+    mockFindUnique.mockResolvedValueOnce(job);
+    const prisma = require('../src/utils/prisma');
+    prisma.activityLog.findMany.mockResolvedValueOnce([{ userId: 'superadmin-1', user: { role: 'SUPERADMIN' }, details: JSON.stringify({ shortId,
+      printJobId: 'different-job-id', printerDeviceId: job.printerDeviceId, windowsPrinterName: job.printerWindowsQueueName,
+      idempotencyKey: 'diag-key-123', reason: 'Routine printer hardware test' }) }]);
+    await queueService.processJob(shortId); expect(mockUpdateMany).not.toHaveBeenCalled(); expect(emittedEvents).toHaveLength(0);
+  });
+
+  test('13. Post-claim missing document transitions claimed job to FAILED and skips dispatch', async () => {
     const shortId = 'job_nodoc_10';
 
     mockUpdateMany.mockResolvedValueOnce({ count: 1 });
@@ -321,22 +378,26 @@ describe('P1-05: Queue Dispatch & Concurrency Safety', () => {
       shortId,
       status: 'WAITING',
       machineId: 'machine_eps_01',
-      cost: 5.0,
+      cost: 0,
       document: null // Missing document relation
     }));
     mockUpdate.mockResolvedValueOnce({ id: 'job-uuid-10', status: 'FAILED' });
 
     const result = await queueService.processJob(shortId);
 
-    expect(result).toBeUndefined(); // processJob has no return-value contract
+    expect(result).toMatchObject({
+      success: false,
+      code: 'MISSING_DOCUMENT',
+      maxAttempts: 3
+    });
     expect(mockUpdate).toHaveBeenCalledWith({
       where: { shortId },
       data: { status: 'FAILED' }
     });
-    expect(emittedEvents).toHaveLength(0);
+    expect(emittedEvents.filter((event) => event.event === 'physical_print_job')).toHaveLength(0);
   });
 
-  test('11. Post-claim missing machineId transitions claimed job to FAILED and skips dispatch', async () => {
+  test('14. Post-claim missing machineId transitions claimed job to FAILED and skips dispatch', async () => {
     const shortId = 'job_nomach_11';
 
     mockUpdateMany.mockResolvedValueOnce({ count: 1 });
@@ -345,7 +406,7 @@ describe('P1-05: Queue Dispatch & Concurrency Safety', () => {
       shortId,
       status: 'WAITING',
       machineId: null, // No printer machine assigned
-      cost: 5.0,
+      cost: 0,
       document: {
         filename: 'http://localhost:5000/uploads/doc11.pdf',
         originalName: 'nomach.pdf'
@@ -355,15 +416,19 @@ describe('P1-05: Queue Dispatch & Concurrency Safety', () => {
 
     const result = await queueService.processJob(shortId);
 
-    expect(result).toBeUndefined(); // processJob has no return-value contract
+    expect(result).toMatchObject({
+      success: false,
+      code: 'MISSING_MACHINE_ID',
+      maxAttempts: 3
+    });
     expect(mockUpdate).toHaveBeenCalledWith({
       where: { shortId },
       data: { status: 'FAILED' }
     });
-    expect(emittedEvents).toHaveLength(0);
+    expect(emittedEvents.filter((event) => event.event === 'physical_print_job')).toHaveLength(0);
   });
 
-  test('12. Post-claim socket emission failure preserves ambiguous-job safety and rethrows', async () => {
+  test('15. Post-claim socket emission failure preserves ambiguous-job safety and rethrows', async () => {
     const shortId = 'job_sockerr_12';
 
     mockUpdateMany.mockResolvedValueOnce({ count: 1 });
@@ -372,23 +437,30 @@ describe('P1-05: Queue Dispatch & Concurrency Safety', () => {
       shortId,
       status: 'WAITING',
       machineId: 'machine_eps_01',
-      cost: 5.0,
+      cost: 0,
       document: {
         filename: 'http://localhost:5000/uploads/doc12.pdf',
         originalName: 'sockerr.pdf'
       }
     }));
 
-    // Make socket emit throw an error
-    mockIo.to.mockImplementationOnce(() => ({
-      emit: () => {
-        throw new Error('Socket transport write buffer full');
+    // Make physical_print_job socket emit throw an error after PRINTING status emission
+    mockIo.to.mockImplementation((room) => ({
+      emit: (event, data) => {
+        if (event === 'physical_print_job') {
+          throw new Error('Socket transport write buffer full');
+        }
+        emittedEvents.push({ room, event, data });
       }
     }));
 
     await expect(queueService.processJob(shortId)).rejects.toThrow(
       'Socket transport write buffer full'
     );
+
+    expect(
+      emittedEvents.filter((event) => event.event === 'job_status_changed' && event.data?.status === 'PRINTING')
+    ).not.toHaveLength(0);
 
     // Crucial: Must NOT reset back to WAITING because physical dispatch might have partially occurred
     expect(mockUpdate).not.toHaveBeenCalledWith(

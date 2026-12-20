@@ -98,6 +98,15 @@ class PrinterFleetManager {
     this.devices = new Map();
     this.monitors = new Map();
     this.discoveredPrinters = [];
+    this.isPollingJob = (jobId) => {
+      if (!jobId) return false;
+      for (const monitor of this.monitors.values()) {
+        if (typeof monitor?.isPollingJob === 'function' && monitor.isPollingJob(jobId)) {
+          return true;
+        }
+      }
+      return false;
+    };
     this.lastRefreshAt = null;
     this.statusCheckTimers = new Set();
     this.statusSweepPromise = null;

@@ -1,25 +1,63 @@
 'use strict';
 
+const GENERIC_DOCUMENT_NAMES = new Set([
+  'print document',
+  'document',
+  'untitled',
+  'untitled document'
+]);
+
 function normalizeDocumentName(value) {
   if (typeof value !== 'string' || !value.trim()) return null;
   return value.trim().split(/[\\\\/]/).pop().toLowerCase();
 }
 
+function isGenericDocumentName(normalizedName) {
+  return !normalizedName || GENERIC_DOCUMENT_NAMES.has(normalizedName);
+}
+
+function hasPositivePagesPrinted(value) {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) && value > 0;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return false;
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) && parsed > 0;
+  }
+  return false;
+}
+
 function hasMatchingPrintCompletionEvent(events, printerName, expectedDocumentName, expectedSpoolerJobId = null) {
   if (!Array.isArray(events)) events = events ? [events] : [];
   if (typeof printerName !== 'string' || !printerName.trim()) return false;
+
+  const expectedPrinter = printerName.trim().toLowerCase();
   const expected = normalizeDocumentName(expectedDocumentName);
-  const expectedJobId = expectedSpoolerJobId === null || expectedSpoolerJobId === undefined ? null : String(expectedSpoolerJobId).trim();
-  if (!expectedJobId && (!expected || expected === 'print document')) return false;
+  if (isGenericDocumentName(expected)) return false;
+
+  const expectedJobId =
+    expectedSpoolerJobId === null || expectedSpoolerJobId === undefined
+      ? null
+      : (String(expectedSpoolerJobId).trim() || null);
+
   return events.some((event) => {
     if (!event || typeof event !== 'object') return false;
     const eventPrinter = typeof event.PrinterName === 'string' ? event.PrinterName.trim().toLowerCase() : '';
-    if (eventPrinter !== printerName.trim().toLowerCase()) return false;
+    if (eventPrinter !== expectedPrinter) return false;
+    if (!hasPositivePagesPrinted(event.PagesPrinted)) return false;
+
+    const eventDocument = normalizeDocumentName(event.DocumentName);
+    if (!eventDocument) return false;
+
     if (expectedJobId) {
-      const pagesPrinted = Number(event.PagesPrinted);
-      return event.JobId !== undefined && String(event.JobId).trim() === expectedJobId && Number.isFinite(pagesPrinted) && pagesPrinted > 0;
+      if (event.JobId === undefined || event.JobId === null) return false;
+      if (String(event.JobId).trim() !== expectedJobId) return false;
+      return eventDocument === expected || isGenericDocumentName(eventDocument);
     }
-    return normalizeDocumentName(event.DocumentName) === expected;
+
+    return eventDocument === expected;
   });
 }
 

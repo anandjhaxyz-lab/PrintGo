@@ -290,7 +290,6 @@ function provisionSecret(options = {}) {
   const secretPath = options.secretPath || path.join(__dirname, '../data/.journal_secret');
   const installationId = options.installationId;
   const rawMachineKey = options.machineKey !== undefined ? options.machineKey : process.env.MACHINE_KEY;
-  const currentSid = options.currentSid || getCurrentWindowsSid();
 
   if (typeof rawMachineKey !== 'string' || rawMachineKey.trim() === '') {
     throw new JournalSecretError('MISSING_MACHINE_KEY', 'machineKey is required, non-empty, and must be a valid string.');
@@ -304,6 +303,7 @@ function provisionSecret(options = {}) {
   if (fs.existsSync(secretPath) && !options.forceReprovision) {
     throw new JournalSecretError('SECRET_ALREADY_EXISTS', `Journal secret already exists at ${secretPath}. Refusing silent overwrite.`);
   }
+  const currentSid = options.currentSid || getCurrentWindowsSid();
 
   const plainSecret = generateSecretBytes();
   try {

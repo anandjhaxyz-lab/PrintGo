@@ -6,7 +6,7 @@
  * actual PostgreSQL disk state transitions without mocking.
  */
 
-process.env.DATABASE_URL = 'postgresql://postgres:postgres@127.0.0.1:5433/printgo_disposable_target';
+process.env.DATABASE_URL = process.env.INSTALLATION_TEST_DATABASE_URL || 'postgresql://postgres:postgres@127.0.0.1:5433/printgo_disposable_target';
 
 const crypto = require('crypto');
 const { spawnSync } = require('child_process');

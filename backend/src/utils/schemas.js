@@ -56,7 +56,9 @@ const createJobSchema = z.object({
 
 const updateJobStatusSchema = z.object({
   body: z.object({
-    status: z.enum(['PENDING_PAYMENT', 'WAITING', 'PRINTING', 'COMPLETED', 'FAILED', 'CANCELLED']),
+    status: z.enum(['PENDING_PAYMENT', 'WAITING', 'PRINTING', 'COMPLETED', 'FAILED', 'CANCELLED', 'CANCELLED_AFTER_PARTIAL_PRINT']),
+    pagesPrinted: z.number().int().nullable().optional(),
+    pagesPrintedUnknown: z.boolean().optional(),
     reason: z.string().optional(),
     evidence: z.string().optional(),
     physicalConfirmation: z.boolean().optional(),
@@ -71,7 +73,9 @@ const updateJobStatusSchema = z.object({
 
 const resolveAmbiguitySchema = z.object({
   body: z.object({
-    outcome: z.enum(['COMPLETED', 'FAILED']),
+    outcome: z.enum(['COMPLETED', 'FAILED', 'CANCELLED_AFTER_PARTIAL_PRINT']),
+    pagesPrinted: z.number().int().nullable().optional(),
+    pagesPrintedUnknown: z.boolean().optional(),
     reason: z.string().optional(),
     evidence: z.string().optional(),
     physicalConfirmation: z.boolean().optional(),
@@ -145,6 +149,18 @@ const cancelSubscriptionSchema = z.object({
   }).strip(),
 });
 
+const rotateMachineKeySchema = z.object({
+  body: z.object({
+    reason: z.string().trim().min(10, 'Reason must be at least 10 characters').max(500, 'Reason cannot exceed 500 characters'),
+  }).strict(),
+  query: z.any(),
+  params: z.object({
+    id: z.string().uuid(),
+  }).strip(),
+});
+
+const testPrintSchema = z.object({ body: z.object({ reason: z.string().trim().min(10).max(500), idempotencyKey: z.string().trim().min(8).max(128).regex(/^[A-Za-z0-9_.:-]+$/) }).strict(), query: z.any(), params: z.object({ id: z.string().uuid() }).strip() });
+
 module.exports = {
   loginSchema,
   sessionSchema,
@@ -156,4 +172,6 @@ module.exports = {
   createCompanySchema,
   createSubscriptionSchema,
   cancelSubscriptionSchema,
+  rotateMachineKeySchema,
+  testPrintSchema,
 };

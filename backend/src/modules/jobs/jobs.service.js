@@ -3,7 +3,7 @@ const crypto = require('crypto');
 const AppError = require('../../utils/AppError');
 const logger = require('../../utils/logger');
 const { DEFAULT_PAYMENT_MODE } = require('../../constants/paymentModes');
-const { isValidJobTransition, PRINT_JOB_TRANSITIONS } = require('../../utils/stateMachine');
+const { isValidJobTransition, PRINT_JOB_TRANSITIONS, validateOperatorReason } = require('../../utils/stateMachine');
 const { isMultiPrinterDispatchEnabled } = require('../../utils/multiPrinterDispatchPolicy');
 
 const generateShortId = () => crypto.randomBytes(4).toString('hex');
@@ -260,15 +260,18 @@ const resolveAmbiguousJob = async (shortId, data = {}, user = null) => {
     throw new AppError('Access denied: Job belongs to another company.', 403);
   }
 
-  // Validate operator reason: minimum 10 non-whitespace characters, max 500
+  // Validate operator reason using shared UP-04 non-whitespace validator
   const rawReason = data.reason || data.evidence;
-  const operatorReason = typeof rawReason === 'string' ? rawReason.trim() : '';
-  if (operatorReason.length < 10) {
-    throw new AppError('An operator reason of at least 10 non-whitespace characters is required to resolve a PRINTING job.', 400);
+  const reasonCheck = validateOperatorReason(rawReason);
+  if (!reasonCheck.valid) {
+    throw new AppError(
+      reasonCheck.error.includes('exceed')
+        ? reasonCheck.error
+        : 'An operator reason of at least 10 non-whitespace characters is required to resolve a PRINTING job.',
+      400
+    );
   }
-  if (operatorReason.length > 500) {
-    throw new AppError('Operator reason cannot exceed 500 characters.', 400);
-  }
+  const operatorReason = reasonCheck.sanitized;
 
   // Spooler-empty check & physical confirmation for COMPLETED
   if (outcome === 'COMPLETED') {
@@ -347,6 +350,42 @@ const resolveAmbiguousJob = async (shortId, data = {}, user = null) => {
         completedAt: now
       }
     });
+
+    // Close any open operator-review ReconciliationRecord for this job atomically
+    if (tx.reconciliationRecord && typeof tx.reconciliationRecord.updateMany === 'function') {
+      await tx.reconciliationRecord.updateMany({
+        where: {
+          printJobId: currentJob.id,
+          discrepancyType: 'STUCK_PRINT_JOB_REQUIRES_OPERATOR_REVIEW',
+          resolved: false
+        },
+        data: {
+          resolved: true,
+          status: 'RESOLVED',
+          resolutionNotes: `Operator resolved job to ${outcome}: ${operatorReason}`,
+          resolvedBy: user?.id || null,
+          resolvedAt: now
+        }
+      });
+    }
+
+    // Release active dispatch lease held by this resolved PRINTING job (if any)
+    if (
+      lockedJob.printerDeviceId &&
+      tx.printerDeviceDispatchLease &&
+      typeof tx.printerDeviceDispatchLease.updateMany === 'function'
+    ) {
+      await tx.printerDeviceDispatchLease.updateMany({
+        where: {
+          printerDeviceId: lockedJob.printerDeviceId,
+          jobShortId: lockedJob.shortId,
+          releasedAt: null
+        },
+        data: {
+          releasedAt: now
+        }
+      });
+    }
 
     // Create durable ActivityLog entry using locked/current database state
     await tx.activityLog.create({

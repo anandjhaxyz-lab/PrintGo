@@ -72,7 +72,11 @@ describe('PrintGo — Cash Payment Mode & Payment Mode Switcher', () => {
       payment: {
         create: jest.fn(),
         findUnique: jest.fn(),
-        findFirst: jest.fn()
+        findFirst: jest.fn(),
+        updateMany: jest.fn()
+      },
+      refund: {
+        findFirst: jest.fn().mockResolvedValue(null)
       },
       transaction: {
         create: jest.fn()
@@ -454,10 +458,13 @@ describe('PrintGo — Cash Payment Mode & Payment Mode Switcher', () => {
       expect(mockQueueService.startPrintingProcess).toHaveBeenCalledTimes(1);
       expect(mockQueueService.startPrintingProcess).toHaveBeenCalledWith('job12345', mockIo);
 
-      // Verifies realtime notifications to customer session and admins
+      // Verifies realtime notifications to customer session, machine/job/company rooms, and superadmins (without duplicating to admins or leaking secrets)
       expect(mockIo.to).toHaveBeenCalledWith('sess-abc-123');
+      expect(mockIo.to).toHaveBeenCalledWith('machine_mach-1');
       expect(mockIo.to).toHaveBeenCalledWith('job_job12345');
-      expect(mockIo.to).toHaveBeenCalledWith('admins');
+      expect(mockIo.to).toHaveBeenCalledWith('company_company-a');
+      expect(mockIo.to).toHaveBeenCalledWith('superadmins');
+      expect(mockIo.to).not.toHaveBeenCalledWith('admins');
     });
 
     test('safe idempotency: duplicate confirmation returns alreadyConfirmed=true without creating duplicate payment or re-dispatching', async () => {
@@ -844,6 +851,8 @@ describe('PrintGo — Cash Payment Mode & Payment Mode Switcher', () => {
         .mockResolvedValueOnce({
           shortId: 'job_q_1',
           status: 'WAITING',
+          paymentId: 'pay_q_1',
+          payment: { id: 'pay_q_1', status: 'SUCCESS', authorizedPrintAttempts: 0, legacyAttemptsUnknown: false },
           cost: 10,
           pagesToPrint: 1,
           copies: 1,
@@ -853,6 +862,8 @@ describe('PrintGo — Cash Payment Mode & Payment Mode Switcher', () => {
         .mockResolvedValueOnce({
           shortId: 'job_q_1',
           status: 'PRINTING',
+          paymentId: 'pay_q_1',
+          payment: { id: 'pay_q_1', status: 'SUCCESS', authorizedPrintAttempts: 1, legacyAttemptsUnknown: false },
           cost: 10,
           pagesToPrint: 1,
           copies: 1,
@@ -860,13 +871,24 @@ describe('PrintGo — Cash Payment Mode & Payment Mode Switcher', () => {
           document: { filename: 'file.pdf', originalName: 'file.pdf' }
         });
 
+      mockPrisma.payment.updateMany.mockResolvedValue({ count: 1 });
       mockPrisma.printJob.updateMany.mockResolvedValue({ count: 1 });
 
       await queueService.startPrintingProcess('job_q_1', mockIo);
 
       expect(mockPrisma.printJob.updateMany).toHaveBeenCalledWith({
-        where: { shortId: 'job_q_1', status: 'WAITING', printerDeviceId: null },
-        data: { status: 'PRINTING' }
+        where: {
+          shortId: 'job_q_1',
+          status: 'WAITING',
+          printerDeviceId: null,
+          printAttempts: { lt: 3 },
+          legacyAttemptsUnknown: false
+        },
+        data: {
+          status: 'PRINTING',
+          printAttempts: { increment: 1 },
+          reservedForRetry: false
+        }
       });
       expect(mockIo.to).toHaveBeenCalledWith('machine_mach-1');
       expect(mockIo.emit).toHaveBeenCalledWith('physical_print_job', expect.objectContaining({
@@ -881,8 +903,12 @@ describe('PrintGo — Cash Payment Mode & Payment Mode Switcher', () => {
       mockPrisma.printJob.findUnique.mockResolvedValue({
         shortId: 'job_q_fail',
         status: 'WAITING',
+        cost: 10,
+        paymentId: 'pay_q_fail',
+        payment: { id: 'pay_q_fail', status: 'SUCCESS', authorizedPrintAttempts: 0, legacyAttemptsUnknown: false },
         machineId: 'mach-1'
       });
+      mockPrisma.payment.updateMany.mockResolvedValue({ count: 1 });
       // Simulate DB failure before accepting
       mockPrisma.printJob.updateMany.mockRejectedValue(new Error('DB connection timeout'));
 

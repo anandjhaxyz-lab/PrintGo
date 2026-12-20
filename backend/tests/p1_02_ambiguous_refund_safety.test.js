@@ -1,25 +1,24 @@
 'use strict';
 
 /**
- * P1-02 / P1-05 Safety: Ambiguous Job Refund Prevention & Concurrency Tests
+ * P1-02 / P1-05 / UP-03 Safety: Ambiguous Job Operator-Review & Refund Prevention Tests
  *
  * Verifies that:
- * 1. Old PRINTING job with ambiguous PrintHistory: no failure, no refund.
- * 2. Old PRINTING job without ambiguity: normal cleanup and refund behavior preserved.
- * 3. Duplicate ambiguity records: still excluded.
- * 4. Ambiguity event racing with cleaner (updatedAt touched / record inserted): no automatic refund.
- * 5. Operator resolves job while cleaner runs: no duplicate or conflicting transition.
- * 6. One-hour terminal file retention remains unchanged.
+ * 1. Old PRINTING job with ambiguous PrintHistory: preserved in PRINTING, opens operator review, no failure, no refund.
+ * 2. Old PRINTING job without ambiguity: preserved in PRINTING and flagged for operator review (never auto-failed/refunded).
+ * 3. Existing open operator-review record: idempotently skipped (no duplicate review, no refund).
+ * 4. Per-job error during stale-job review flagging is isolated without failure/refund.
+ * 5. Operator already resolved job before sweep: non-PRINTING job excluded, zero updates/refunds.
+ * 6. socket.on(print_physical_ambiguous) atomically logs PrintHistory, opens ReconciliationRecord, and touches updatedAt.
  */
 
-const { cleanupStuckPrintingJobs } = require('../../backend/src/services/queueService');
-const setupSockets = require('../../backend/src/socket');
-const prisma = require('../../backend/src/utils/prisma');
+const { flagStuckJobsForOperatorReview } = require('../src/services/queueService');
+const setupSockets = require('../src/socket');
+const prisma = require('../src/utils/prisma');
 
 describe('P1-02 / P1-05: Ambiguous Job Refund Safety & Concurrency', () => {
   const BASE_NOW = new Date('2026-11-13T12:00:00.000Z');
   const TWENTY_MINS_AGO = new Date('2026-11-13T11:40:00.000Z'); // > 15 mins ago
-  const FIVE_MINS_AGO = new Date('2026-11-13T11:55:00.000Z');   // < 15 mins ago
 
   let mockRefundService;
 
@@ -33,194 +32,201 @@ describe('P1-02 / P1-05: Ambiguous Job Refund Safety & Concurrency', () => {
     jest.clearAllMocks();
   });
 
-  test('1. Old PRINTING job with ambiguous PrintHistory: no failure, no refund', async () => {
-    const mockDb = {
-      printJob: {
-        findMany: jest.fn().mockResolvedValue([]), // Prisma filter excludes it
-        updateMany: jest.fn()
-      },
-      $transaction: jest.fn()
+  test('1. Old PRINTING job with ambiguous PrintHistory: stays PRINTING, opens review, no failure, no refund', async () => {
+    const staleAmbigJob = {
+      id: 'job-ambig-stale',
+      shortId: 'PG-AMB1',
+      status: 'PRINTING',
+      updatedAt: TWENTY_MINS_AGO,
+      paymentId: 'pay_amb_1',
+      paymentMode: 'CASHFREE_ONLINE',
+      payment: { paymentMethod: 'upi', gatewayOrderId: 'order_amb_1' }
     };
 
-    const results = await cleanupStuckPrintingJobs({
+    const mockDb = {
+      printJob: {
+        findMany: jest.fn().mockResolvedValue([staleAmbigJob]),
+        update: jest.fn(),
+        updateMany: jest.fn()
+      },
+      reconciliationRecord: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        create: jest.fn().mockResolvedValue({ id: 'rec_amb_1' })
+      }
+    };
+
+    const results = await flagStuckJobsForOperatorReview({
       prismaClient: mockDb,
       now: BASE_NOW,
-      timeoutMs: 15 * 60000,
-      refundService: mockRefundService
+      staleMs: 15 * 60000
     });
 
-    // Verify findMany included the ambiguous filter condition
     expect(mockDb.printJob.findMany).toHaveBeenCalledWith({
       where: {
         status: 'PRINTING',
-        updatedAt: { lt: expect.any(Date) },
-        printHistory: {
-          none: {
-            success: false,
-            errorDetails: {
-              contains: 'Ambiguous outcome'
-            }
-          }
-        }
-      }
+        updatedAt: { lt: expect.any(Date) }
+      },
+      include: { payment: true }
     });
 
-    expect(results.scanned).toBe(0);
-    expect(results.failed).toBe(0);
-    expect(results.refunded).toBe(0);
+    expect(results.scannedCount).toBe(1);
+    expect(results.createdCount).toBe(1);
+    expect(results.alreadyOpenCount).toBe(0);
+    expect(results.failedCount).toBe(0);
+    expect(mockDb.reconciliationRecord.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        paymentId: 'pay_amb_1',
+        printJobId: 'job-ambig-stale',
+        status: 'MANUAL_REVIEW_REQUIRED',
+        discrepancyType: 'STUCK_PRINT_JOB_REQUIRES_OPERATOR_REVIEW'
+      })
+    });
     expect(mockRefundService.createRefund).not.toHaveBeenCalled();
+    expect(mockDb.printJob.update).not.toHaveBeenCalled();
     expect(mockDb.printJob.updateMany).not.toHaveBeenCalled();
   });
 
-  test('2. Old PRINTING job without ambiguity: normal cleanup and refund behavior preserved', async () => {
+  test('2. Old PRINTING job without ambiguity: preserved in PRINTING and flagged for operator review (no auto-refund)', async () => {
     const candidateJob = {
       id: 'job-unattended-crash',
       shortId: 'PG-UNATT',
       status: 'PRINTING',
       updatedAt: TWENTY_MINS_AGO,
-      paymentId: 'pay_123'
+      paymentId: 'pay_123',
+      paymentMode: 'CASHFREE_ONLINE',
+      payment: { paymentMethod: 'upi', gatewayOrderId: 'order_123' }
     };
 
     const mockDb = {
       printJob: {
         findMany: jest.fn().mockResolvedValue([candidateJob]),
-        updateMany: jest.fn().mockResolvedValue({ count: 1 })
+        update: jest.fn(),
+        updateMany: jest.fn()
       },
-      $transaction: jest.fn(async (cb) => {
-        return await cb(mockDb);
-      })
+      reconciliationRecord: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        create: jest.fn().mockResolvedValue({ id: 'rec_123' })
+      }
     };
 
-    const results = await cleanupStuckPrintingJobs({
+    const results = await flagStuckJobsForOperatorReview({
       prismaClient: mockDb,
       now: BASE_NOW,
-      timeoutMs: 15 * 60000,
-      refundService: mockRefundService
+      staleMs: 15 * 60000
     });
 
-    expect(results.scanned).toBe(1);
-    expect(results.failed).toBe(1);
-    expect(results.refunded).toBe(1);
-    expect(mockDb.printJob.updateMany).toHaveBeenCalledWith({
-      where: {
-        id: 'job-unattended-crash',
-        status: 'PRINTING',
-        updatedAt: { lt: expect.any(Date) },
-        printHistory: {
-          none: {
-            success: false,
-            errorDetails: { contains: 'Ambiguous outcome' }
-          }
-        }
-      },
-      data: { status: 'FAILED' }
-    });
-    expect(mockRefundService.createRefund).toHaveBeenCalledWith({
-      paymentId: 'pay_123',
-      reason: expect.stringContaining('Automated crash recovery refund'),
-      idempotencyKey: 'auto_recovery_job-unattended-crash_pay_123',
-      initiatedBy: 'SYSTEM'
-    });
+    expect(results.scannedCount).toBe(1);
+    expect(results.createdCount).toBe(1);
+    expect(results.failedCount).toBe(0);
+    expect(mockDb.printJob.update).not.toHaveBeenCalled();
+    expect(mockDb.printJob.updateMany).not.toHaveBeenCalled();
+    expect(mockRefundService.createRefund).not.toHaveBeenCalled();
   });
 
-  test('3. Duplicate ambiguity records: updateMany returns count=0, skipped', async () => {
+  test('3. Duplicate open ambiguity/review record: idempotently skipped without duplicate record or refund', async () => {
     const candidateJob = {
       id: 'job-multi-ambig',
       shortId: 'PG-MULTI',
       status: 'PRINTING',
       updatedAt: TWENTY_MINS_AGO,
-      paymentId: 'pay_456'
+      paymentId: 'pay_456',
+      payment: null
     };
 
     const mockDb = {
       printJob: {
         findMany: jest.fn().mockResolvedValue([candidateJob]),
-        updateMany: jest.fn().mockResolvedValue({ count: 0 })
+        update: jest.fn(),
+        updateMany: jest.fn()
       },
-      $transaction: jest.fn(async (cb) => {
-        return await cb(mockDb);
-      })
+      reconciliationRecord: {
+        findFirst: jest.fn().mockResolvedValue({ id: 'existing-rec-456', resolved: false }),
+        create: jest.fn()
+      }
     };
 
-    const results = await cleanupStuckPrintingJobs({
+    const results = await flagStuckJobsForOperatorReview({
       prismaClient: mockDb,
       now: BASE_NOW,
-      timeoutMs: 15 * 60000,
-      refundService: mockRefundService
+      staleMs: 15 * 60000
     });
 
-    expect(results.scanned).toBe(1);
-    expect(results.skipped).toBe(1);
-    expect(results.failed).toBe(0);
-    expect(results.refunded).toBe(0);
+    expect(results.scannedCount).toBe(1);
+    expect(results.alreadyOpenCount).toBe(1);
+    expect(results.createdCount).toBe(0);
+    expect(results.failedCount).toBe(0);
+    expect(mockDb.reconciliationRecord.create).not.toHaveBeenCalled();
+    expect(mockDb.printJob.updateMany).not.toHaveBeenCalled();
     expect(mockRefundService.createRefund).not.toHaveBeenCalled();
   });
 
-  test('4. Ambiguity event racing with cleaner: updateMany returns count=0, aborts cleaner failure', async () => {
+  test('4. Review creation failure for one stale job is isolated and never auto-fails or refunds', async () => {
     const candidateJob = {
       id: 'job-race-socket',
       shortId: 'PG-RACE',
       status: 'PRINTING',
       updatedAt: TWENTY_MINS_AGO,
-      paymentId: 'pay_789'
+      paymentId: 'pay_789',
+      payment: null
     };
 
     const mockDb = {
       printJob: {
         findMany: jest.fn().mockResolvedValue([candidateJob]),
-        updateMany: jest.fn().mockResolvedValue({ count: 0 })
+        update: jest.fn(),
+        updateMany: jest.fn()
       },
-      $transaction: jest.fn(async (cb) => {
-        return await cb(mockDb);
-      })
+      reconciliationRecord: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        create: jest.fn().mockRejectedValue(new Error('DB write timeout'))
+      }
     };
 
-    const results = await cleanupStuckPrintingJobs({
+    const results = await flagStuckJobsForOperatorReview({
       prismaClient: mockDb,
       now: BASE_NOW,
-      timeoutMs: 15 * 60000,
-      refundService: mockRefundService
+      staleMs: 15 * 60000
     });
 
-    expect(results.skipped).toBe(1);
-    expect(results.failed).toBe(0);
-    expect(results.refunded).toBe(0);
+    expect(results.scannedCount).toBe(1);
+    expect(results.createdCount).toBe(0);
+    expect(results.failedCount).toBe(1);
+    expect(results.errors[0]).toEqual(expect.objectContaining({
+      jobId: 'job-race-socket',
+      shortId: 'PG-RACE'
+    }));
+    expect(mockDb.printJob.updateMany).not.toHaveBeenCalled();
     expect(mockRefundService.createRefund).not.toHaveBeenCalled();
   });
 
-  test('5. Operator resolves job while cleaner runs: updateMany returns count=0, cleaner skips cleanly', async () => {
-    const candidateJob = {
-      id: 'job-op-resolved',
-      shortId: 'PG-OP',
-      status: 'PRINTING',
-      updatedAt: TWENTY_MINS_AGO,
-      paymentId: 'pay_999'
-    };
-
+  test('5. Operator already resolved job before sweep: non-PRINTING job excluded cleanly', async () => {
     const mockDb = {
       printJob: {
-        findMany: jest.fn().mockResolvedValue([candidateJob]),
-        updateMany: jest.fn().mockResolvedValue({ count: 0 })
+        findMany: jest.fn().mockResolvedValue([]), // Terminal COMPLETED/FAILED excluded by status: 'PRINTING'
+        update: jest.fn(),
+        updateMany: jest.fn()
       },
-      $transaction: jest.fn(async (cb) => {
-        return await cb(mockDb);
-      })
+      reconciliationRecord: {
+        findFirst: jest.fn(),
+        create: jest.fn()
+      }
     };
 
-    const results = await cleanupStuckPrintingJobs({
+    const results = await flagStuckJobsForOperatorReview({
       prismaClient: mockDb,
       now: BASE_NOW,
-      timeoutMs: 15 * 60000,
-      refundService: mockRefundService
+      staleMs: 15 * 60000
     });
 
-    expect(results.skipped).toBe(1);
-    expect(results.failed).toBe(0);
-    expect(results.refunded).toBe(0);
+    expect(results.scannedCount).toBe(0);
+    expect(results.createdCount).toBe(0);
+    expect(results.failedCount).toBe(0);
+    expect(mockDb.reconciliationRecord.create).not.toHaveBeenCalled();
+    expect(mockDb.printJob.updateMany).not.toHaveBeenCalled();
     expect(mockRefundService.createRefund).not.toHaveBeenCalled();
   });
 
-  test('6. socket.on(print_physical_ambiguous) atomically logs PrintHistory AND touches updatedAt', async () => {
+  test('6. socket.on(print_physical_ambiguous) atomically logs PrintHistory, opens review, AND touches updatedAt', async () => {
     let registeredHandlers = {};
     let connectionHandler;
     const mockIo = {
@@ -245,23 +251,32 @@ describe('P1-02 / P1-05: Ambiguous Job Refund Safety & Concurrency', () => {
     };
 
     const orig$transaction = prisma.$transaction;
+    const origFindMany = prisma.printJob.findMany;
     const origFindUnique = prisma.printJob.findUnique;
     const origUpdate = prisma.printJob.update;
     const origHistoryCreate = prisma.printHistory.create;
 
     try {
+      prisma.printJob.findMany = jest.fn().mockResolvedValue([]);
       const mockTx = {
+        $queryRaw: jest.fn().mockResolvedValue([{ id: 'job-tx-1' }]),
         printJob: {
           findUnique: jest.fn().mockResolvedValue({
             id: 'job-tx-1',
             shortId: 'PG-TX-1',
             machineId: 'm-1',
-            status: 'PRINTING'
+            paymentId: 'pay-tx-1',
+            status: 'PRINTING',
+            printerDevice: null
           }),
           update: jest.fn().mockResolvedValue({ id: 'job-tx-1' })
         },
         printHistory: {
           create: jest.fn().mockResolvedValue({ id: 'hist-tx-1' })
+        },
+        reconciliationRecord: {
+          findFirst: jest.fn().mockResolvedValue(null),
+          create: jest.fn().mockResolvedValue({ id: 'rec-tx-1' })
         }
       };
 
@@ -282,9 +297,7 @@ describe('P1-02 / P1-05: Ambiguous Job Refund Safety & Concurrency', () => {
         wasSeenInQueue: true
       });
 
-      // Verify transaction executed
       expect(prisma.$transaction).toHaveBeenCalled();
-      // Verify PrintHistory recorded with exact error prefix
       expect(mockTx.printHistory.create).toHaveBeenCalledWith({
         data: expect.objectContaining({
           printJobId: 'job-tx-1',
@@ -292,13 +305,21 @@ describe('P1-02 / P1-05: Ambiguous Job Refund Safety & Concurrency', () => {
           errorDetails: expect.stringContaining('Ambiguous outcome:')
         })
       });
-      // Verify updatedAt touched to reset cleaner timer
+      expect(mockTx.reconciliationRecord.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          printJobId: 'job-tx-1',
+          status: 'MANUAL_REVIEW_REQUIRED',
+          discrepancyType: 'STUCK_PRINT_JOB_REQUIRES_OPERATOR_REVIEW',
+          resolved: false
+        })
+      });
       expect(mockTx.printJob.update).toHaveBeenCalledWith({
         where: { id: 'job-tx-1' },
         data: { updatedAt: expect.any(Date) }
       });
     } finally {
       prisma.$transaction = orig$transaction;
+      prisma.printJob.findMany = origFindMany;
       prisma.printJob.findUnique = origFindUnique;
       prisma.printJob.update = origUpdate;
       prisma.printHistory.create = origHistoryCreate;

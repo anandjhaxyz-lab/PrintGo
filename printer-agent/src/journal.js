@@ -110,7 +110,7 @@ class JobJournal {
   recoverOnStartup() {
     if (!this.data || typeof this.data !== 'object') return;
     for (const [id, entry] of Object.entries(this.data)) {
-      if (entry && ['DISPATCH_INTENT', 'DISPATCHED_TO_SPOOLER', 'SPOOLING'].includes(entry.state)) {
+      if (entry && ['DISPATCH_INTENT', 'DISPATCHED_TO_SPOOLER', 'SPOOLER_ACCEPTED', 'SPOOLING'].includes(entry.state)) {
         entry.state = 'AMBIGUOUS_REQUIRES_OPERATOR_REVIEW';
         entry.history = entry.history || [];
         entry.history.push({
@@ -508,19 +508,37 @@ class JobJournal {
     ].includes(entry.state);
   }
 
+  persistJobMutation(jobId, mutatorFn) {
+    const hadEntry = Object.prototype.hasOwnProperty.call(this.data, jobId);
+    const previousSnapshot = hadEntry ? JSON.parse(JSON.stringify(this.data[jobId])) : null;
+    try {
+      const result = mutatorFn();
+      this.save();
+      return result;
+    } catch (err) {
+      if (hadEntry) {
+        this.data[jobId] = previousSnapshot;
+      } else {
+        delete this.data[jobId];
+      }
+      throw err;
+    }
+  }
+
   recordReceived(jobId, details = {}) {
     if (!this.data[jobId]) {
-      const entry = {
-        jobId,
-        state: 'RECEIVED',
-        receivedAt: new Date().toISOString(),
-        details,
-        history: [{ state: 'RECEIVED', timestamp: new Date().toISOString() }]
-      };
-      this.applyPrinterBinding(entry, details);
-      if (details.printerName) entry.printerName = details.printerName;
-      this.data[jobId] = entry;
-      this.save();
+      this.persistJobMutation(jobId, () => {
+        const entry = {
+          jobId,
+          state: 'RECEIVED',
+          receivedAt: new Date().toISOString(),
+          details,
+          history: [{ state: 'RECEIVED', timestamp: new Date().toISOString() }]
+        };
+        this.applyPrinterBinding(entry, details);
+        if (details.printerName) entry.printerName = details.printerName;
+        this.data[jobId] = entry;
+      });
     }
   }
 
@@ -528,25 +546,29 @@ class JobJournal {
     if (!this.data[jobId]) {
       this.recordReceived(jobId, details);
     }
-    const entry = this.data[jobId];
-    this.applyPrinterBinding(entry, details);
-    entry.state = 'DISPATCH_INTENT';
-    entry.dispatchIntentAt = new Date().toISOString();
-    entry.printerName = details.printerName || details.windowsPrinterName || entry.printerName;
-    entry.history.push({ state: 'DISPATCH_INTENT', timestamp: new Date().toISOString(), details });
-    this.save();
+    this.persistJobMutation(jobId, () => {
+      const entry = this.data[jobId];
+      this.applyPrinterBinding(entry, details);
+      entry.state = 'DISPATCH_INTENT';
+      entry.dispatchIntentAt = new Date().toISOString();
+      entry.printerName = details.printerName || details.windowsPrinterName || entry.printerName;
+      entry.history = entry.history || [];
+      entry.history.push({ state: 'DISPATCH_INTENT', timestamp: new Date().toISOString(), details });
+    });
   }
 
   recordSpoolerAccepted(jobId, details = {}) {
     if (!this.data[jobId]) {
       this.recordReceived(jobId, details);
     }
-    const entry = this.data[jobId];
-    this.applyPrinterBinding(entry, details);
-    entry.state = 'SPOOLER_ACCEPTED';
-    entry.spoolerAcceptedAt = new Date().toISOString();
-    entry.history.push({ state: 'SPOOLER_ACCEPTED', timestamp: new Date().toISOString(), details });
-    this.save();
+    this.persistJobMutation(jobId, () => {
+      const entry = this.data[jobId];
+      this.applyPrinterBinding(entry, details);
+      entry.state = 'SPOOLER_ACCEPTED';
+      entry.spoolerAcceptedAt = new Date().toISOString();
+      entry.history = entry.history || [];
+      entry.history.push({ state: 'SPOOLER_ACCEPTED', timestamp: new Date().toISOString(), details });
+    });
   }
 
   recordDispatched(jobId, details = {}) {
@@ -558,20 +580,43 @@ class JobJournal {
     if (!this.data[jobId]) {
       this.recordReceived(jobId, details);
     }
-    const entry = this.data[jobId];
-    this.applyPrinterBinding(entry, details);
-    entry.state = 'COMPLETED_LOCALLY';
-    entry.completedAt = new Date().toISOString();
-    entry.history.push({ state: 'COMPLETED_LOCALLY', timestamp: new Date().toISOString(), details });
-    this.save();
+    this.persistJobMutation(jobId, () => {
+      const entry = this.data[jobId];
+      this.applyPrinterBinding(entry, details);
+      entry.state = 'COMPLETED_LOCALLY';
+      entry.completedAt = new Date().toISOString();
+      entry.history = entry.history || [];
+      entry.history.push({ state: 'COMPLETED_LOCALLY', timestamp: new Date().toISOString(), details });
+    });
+  }
+
+  recordAmbiguous(jobId, details = {}) {
+    if (this.isCorrupted) return;
+    if (!this.data[jobId]) {
+      this.recordReceived(jobId, details);
+    }
+    const currentEntry = this.data[jobId];
+    if (['COMPLETED_LOCALLY', 'ACKNOWLEDGED'].includes(currentEntry.state)) {
+      return;
+    }
+    this.persistJobMutation(jobId, () => {
+      const entry = this.data[jobId];
+      this.applyPrinterBinding(entry, details);
+      entry.state = 'AMBIGUOUS_REQUIRES_OPERATOR_REVIEW';
+      entry.ambiguousAt = new Date().toISOString();
+      entry.history = entry.history || [];
+      entry.history.push({ state: 'AMBIGUOUS_REQUIRES_OPERATOR_REVIEW', timestamp: new Date().toISOString(), details });
+    });
   }
 
   recordAcknowledged(jobId) {
     if (this.data[jobId]) {
-      this.data[jobId].state = 'ACKNOWLEDGED';
-      this.data[jobId].acknowledgedAt = new Date().toISOString();
-      this.data[jobId].history.push({ state: 'ACKNOWLEDGED', timestamp: new Date().toISOString() });
-      this.save();
+      this.persistJobMutation(jobId, () => {
+        this.data[jobId].state = 'ACKNOWLEDGED';
+        this.data[jobId].acknowledgedAt = new Date().toISOString();
+        this.data[jobId].history = this.data[jobId].history || [];
+        this.data[jobId].history.push({ state: 'ACKNOWLEDGED', timestamp: new Date().toISOString() });
+      });
     }
   }
 
@@ -580,7 +625,15 @@ class JobJournal {
   }
 
   getUnacknowledgedJobs() {
-    return Object.values(this.data).filter(j => j.state === 'COMPLETED_LOCALLY' || j.state === 'DISPATCHED_TO_SPOOLER');
+    const unackedStates = new Set([
+      'COMPLETED_LOCALLY',
+      'DISPATCH_INTENT',
+      'DISPATCHED_TO_SPOOLER',
+      'SPOOLER_ACCEPTED',
+      'SPOOLING',
+      'AMBIGUOUS_REQUIRES_OPERATOR_REVIEW'
+    ]);
+    return Object.values(this.data).filter(j => j && unackedStates.has(j.state));
   }
 }
 

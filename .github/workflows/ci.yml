@@ -21,6 +21,7 @@ on:
       - release/production-promotion-20261202
       - release/phase4-qr-flow-2026-12-08
       - fix/pr105-windows-private-key-acl-hardening
+      - integration/rc-features-on-official-release-20261219
   workflow_dispatch:
   pull_request:
     branches:
@@ -63,6 +64,19 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 5
+      postgres-up02:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: printgo_disposable_target
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
 
     defaults:
       run:
@@ -97,6 +111,11 @@ jobs:
 
       - name: Verify Full Multi-Printer Migration Chain (00012-00016)
         run: psql "$MIGRATION_TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f tests/sql/multi_printer_full_migration_chain.test.sql
+        env:
+          MIGRATION_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/printgo_disposable_target
+
+      - name: Verify UP-02 Migration 00021 Backfill (Isolated Schema)
+        run: psql "$MIGRATION_TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f tests/sql/up02_migration_00021_retry_safety.test.sql
         env:
           MIGRATION_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/printgo_disposable_target
 
@@ -141,6 +160,30 @@ jobs:
           NODE_ENV: test
           JWT_SECRET: test_jwt_secret_ci_2026
 
+      - name: Run Printer Socket Disconnect Guard Regression Tests
+        run: npx jest tests/printer_socket_disconnect_guard.test.js --runInBand --forceExit
+        env:
+          NODE_ENV: test
+          JWT_SECRET: test_jwt_secret_ci_2026
+
+      - name: Run Queue Dispatch and Test-Print Authorization Regression Tests
+        run: npx jest tests/p1_05_queue_concurrency.test.js tests/cashfree_test_job_controller.test.js tests/test_job_dispatch_isolation.test.js --runInBand --forceExit
+        env:
+          NODE_ENV: test
+          JWT_SECRET: test_jwt_secret_ci_2026
+
+      - name: Run Admin Diagnostic Test-Print Regression Tests
+        run: npx jest tests/admin_test_print.test.js tests/admin_test_print_queue_enqueue.test.js --runInBand --forceExit
+        env:
+          NODE_ENV: test
+          JWT_SECRET: test_jwt_secret_ci_2026
+
+      - name: Run Jobs Export Regression Tests
+        run: npx jest tests/jobs.test.js --runInBand --forceExit
+        env:
+          NODE_ENV: test
+          JWT_SECRET: test_jwt_secret_ci_2026
+
       - name: Run Last-Moment Printer Dispatch Authorization & PostgreSQL Row-Lock Tests
         run: npx jest tests/printer_device_dispatch_authorization.test.js tests/printer_device_lease_row_lock.integration.test.js --runInBand --forceExit
         env:
@@ -148,6 +191,27 @@ jobs:
           JWT_SECRET: test_jwt_secret_ci_2026
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/printgo_disposable_target?schema=public
 
+      - name: Run Installation Enrollment PostgreSQL Concurrency Tests
+        run: npx jest tests/installationConcurrency.integration.test.js --runInBand --forceExit
+        env:
+          NODE_ENV: test
+          JWT_SECRET: test_jwt_secret_ci_2026
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/printgo_disposable_target?schema=public
+          INSTALLATION_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/printgo_disposable_target?schema=public
+
+      - name: Run Ambiguous Job Resolution PostgreSQL Concurrency Tests
+        run: npx jest tests/job_resolution_concurrency.integration.test.js --runInBand --forceExit
+        env:
+          NODE_ENV: test
+          JWT_SECRET: test_jwt_secret_ci_2026
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/printgo_disposable_target?schema=public
+
+      - name: Run Reconciliation Worker Fencing & Durable Intent Tests
+        run: npx jest tests/wp15_8id_fencing_worker.test.js --runInBand --forceExit
+        env:
+          NODE_ENV: test
+          JWT_SECRET: test_jwt_secret_ci_2026
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/printgo_disposable_target?schema=public
       - name: Run Admin Printer Disable/Remap Lease Tests
         run: npx jest tests/printer_device_admin.test.js --runInBand --forceExit
         env:
@@ -214,8 +278,8 @@ jobs:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/printgo_disposable_target?schema=public
           JWT_SECRET: test_jwt_secret_ci_2026
 
-      - name: Run Production Machine Provisioning, Session Binding & Secret-Redaction Tests
-        run: npx jest tests/auth_session_machine_binding.test.js tests/machine_create_default_printer_device.test.js tests/machine_secret_redaction_and_activation.test.js --runInBand --forceExit
+      - name: Run Production Machine Provisioning, Session Binding, Secret-Redaction & Machine Key Hardening Tests
+        run: npx jest tests/auth_session_machine_binding.test.js tests/machine_create_default_printer_device.test.js tests/machine_secret_redaction_and_activation.test.js tests/machine_key_auth_hardening.test.js --runInBand --forceExit
         env:
           NODE_ENV: test
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/printgo_disposable_target?schema=public
@@ -226,6 +290,36 @@ jobs:
         env:
           NODE_ENV: test
           JWT_SECRET: test_jwt_secret_ci_2026
+
+      - name: Run UP-02 Retry Safety & Ambiguous Refund Offline Regression Suites (4 Suites)
+        run: npx jest tests/pr19_up02_max_attempts.test.js tests/up02_retry_safety_gaps.test.js tests/up02_stranded_waiting_reconciliation.test.js tests/p1_02_ambiguous_refund_safety.test.js --runInBand --forceExit
+        env:
+          NODE_ENV: test
+          JWT_SECRET: test_jwt_secret_ci_2026
+
+      - name: Run UP-03 Ambiguity, Lease Release, Journal & Retention Safety Suites (4 Suites)
+        run: npx jest tests/up03_ambiguity_lockout.test.js tests/up03_dispatch_lease_release_safety.test.js tests/p1_04_journal_fail_closed.test.js tests/retention_cleanup.test.js --runInBand --forceExit
+        env:
+          NODE_ENV: test
+          JWT_SECRET: test_jwt_secret_ci_2026
+
+      - name: Run Admin Reconcile & Socket.IO Post-Commit Security Suites (4 Suites)
+        run: npx jest tests/admin_reconcile_job.test.js tests/job_socket_security.test.js tests/prisma_post_commit_events.test.js tests/socket_post_commit_transitions.test.js --runInBand --forceExit
+        env:
+          NODE_ENV: test
+          JWT_SECRET: test_jwt_secret_ci_2026
+
+      - name: Deploy Prisma Schema to Isolated UP-02 Disposable PostgreSQL (Port 5433)
+        run: npx prisma migrate deploy
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5433/printgo_disposable_target?schema=public
+
+      - name: Run UP-02 PostgreSQL Transaction-Wide Concurrency Integration Tests
+        run: npx jest tests/pr19_up02_postgresql_concurrency.test.js --runInBand --forceExit
+        env:
+          NODE_ENV: test
+          JWT_SECRET: test_jwt_secret_ci_2026
+          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5433/printgo_disposable_target?schema=public
 
   # =========================================================================
   # 2. FRONTEND: Vitest Unit Tests & Vite Production Build (60 Tests + 1 Build)
@@ -298,8 +392,8 @@ jobs:
 
       - name: Validate Printer Agent Runtime Syntax
         run: node --check index.js && node --check src/printerDeviceQueue.js && node --check src/dispatchAuthorization.js && node --check src/spooler.js
-      - name: Run Active Printer Agent Jest Suites (exclude deprecated v1 tests)
-        run: npm test -- --runInBand --testPathIgnorePatterns="tests/(journal|p1_01_serialization|p1_02_reconnect_reconciliation)\.test\.js"
+      - name: Run Active Printer Agent Jest Suites (exclude v1 journal and Windows-only ACL/DPAPI suites)
+        run: npm test -- --runInBand --testPathIgnorePatterns="tests/(journal|windowsFileAcl|agentRsaKeyPair|journalSecret)\.test\.js"
         env:
           NODE_ENV: test
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/printgo_ci_placeholder?schema=public
@@ -328,7 +422,7 @@ jobs:
       - name: Install Printer Agent dependencies
         run: npm ci
 
-      - name: Run Windows-native RSA Key, NTFS ACL & Journal Secret Tests
-        run: npx jest tests/agentRsaKeyPair.test.js tests/windowsFileAcl.test.js tests/journalSecret.test.js --runInBand --forceExit
+      - name: Run Windows-native RSA Key, NTFS ACL, Journal Secret & Provisioning Tests
+        run: npx jest tests/agentRsaKeyPair.test.js tests/windowsFileAcl.test.js tests/journalSecret.test.js tests/provision.test.js --runInBand --forceExit
         env:
           NODE_ENV: test
